@@ -3,12 +3,18 @@ on:
   push:
     branches: [main]
   pull_request:
+# Least privilege by default. Every job here checks out, builds and tests;
+# none pushes an image, comments on a pull request or needs OIDC, so the
+# write half of the default token was never used.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
