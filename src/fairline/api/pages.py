@@ -9,9 +9,10 @@ localStorage via htmx.
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import desc, select
 
@@ -132,4 +133,65 @@ async def record_page(request: Request):
     }
     return templates.TemplateResponse(
         request, "record.html", {"page": "record", "picks": picks, "totals": totals, "demo_data": await _is_demo_data(factory)}
+    )
+
+
+# The gate is the one claim the other three pages cannot show. Public and
+# keyless on purpose: see fairline/demo.py for what is fixed and what is real.
+@router.get("/demo", include_in_schema=False)
+async def demo_page(request: Request):
+    from fairline.demo import DEMO_SELECTIONS, priced_selections
+
+    candidates, dropped = priced_selections()
+    return templates.TemplateResponse(
+        request,
+        "demo.html",
+        {
+            "page": "demo",
+            "candidates": candidates,
+            "dropped": dropped,
+            "submitted": len(DEMO_SELECTIONS),
+        },
+    )
+
+
+@router.post("/demo/start", include_in_schema=False)
+async def demo_start(request: Request):
+    """Stage a paused run and render the gate.
+
+    The id is minted here rather than taken from the request: a client-supplied
+    thread id is a way to address state a visitor was never shown.
+    """
+    from fairline.demo import start_run
+
+    run_id = f"demo-{uuid.uuid4()}"
+    candidates = await start_run(run_id)
+    return templates.TemplateResponse(
+        request,
+        "_demo_gate.html",
+        {"run_id": run_id, "candidates": candidates},
+    )
+
+
+@router.post("/demo/resume", include_in_schema=False)
+async def demo_resume(request: Request):
+    """Resume the paused run with whatever the visitor ticked."""
+    from fairline.demo import resume_run
+
+    form = await request.form()
+    run_id = str(form.get("run_id", ""))
+    approved = [str(v) for v in form.getlist("approved")]
+    try:
+        recorded = await resume_run(run_id, approved)
+    except KeyError:
+        # Evicted, or the process restarted. MemorySaver holds the pause, so
+        # this is the honest answer rather than a 500.
+        raise HTTPException(
+            status_code=404,
+            detail="That staged run is gone. Start another one.",
+        ) from None
+    return templates.TemplateResponse(
+        request,
+        "_demo_result.html",
+        {"recorded": recorded, "declined": len(approved) == 0},
     )

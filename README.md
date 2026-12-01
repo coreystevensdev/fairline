@@ -1,12 +1,14 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![383 tests](https://img.shields.io/badge/tests-383-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![398 tests](https://img.shields.io/badge/tests-398-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
 
-The three read pages are open at **[fairline.coreystevens.dev](https://fairline.coreystevens.dev/)**, no signup. They are running on seeded sample data, which the pages say on every screen, because a graded betting record that is not real is a claim about performance.
+The pages are open at **[fairline.coreystevens.dev](https://fairline.coreystevens.dev/)**, no signup. They are running on seeded sample data, which the pages say on every screen, because a graded betting record that is not real is a claim about performance.
+
+[The gate](https://fairline.coreystevens.dev/demo) is the one you can operate. It stages a real run, pauses on the `interrupt()`, and waits for you to approve or decline before the validator sees anything. The book prices and the model's three selections are fixed; every probability, edge and EV on the page is computed by the same two functions a live run calls. Two of those three selections clear the 2% edge floor and the third is dropped on price, which is the pipeline declining a pick the model asked for.
 
 Every bookmaker builds a margin into its odds, called vig. Strip the vig out of a sharp book's line and you get that market's honest estimate of what will happen. Fairline does that to Pinnacle's lines via The Odds API, then has Claude surface the retail prices that beat it. A LangGraph `interrupt()` pauses the pipeline for approval before any bet slip is prepared, so nothing is ever placed on its own.
 

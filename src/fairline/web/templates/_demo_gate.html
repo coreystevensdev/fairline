@@ -1,0 +1,30 @@
+<p class="queue-msg" role="status" aria-live="polite">
+  Paused at <code>hitl_review</code>. The validator has not run.
+</p>
+<form hx-post="/demo/resume" hx-target="#gate" hx-swap="innerHTML">
+  <input type="hidden" name="run_id" value="{{ run_id }}">
+  <table>
+    <thead>
+      <tr><th>Approve</th><th>Selection</th><th>Book</th><th class="num">Price</th><th class="num">Edge</th><th>Why</th></tr>
+    </thead>
+    <tbody>
+      {% for c in candidates %}
+      <tr>
+        <td data-label="Approve">
+          <input type="checkbox" name="approved" value="{{ c.pick_id }}" checked
+                 aria-label="Approve {{ c.selection }}">
+        </td>
+        <td data-label="Selection">{{ c.selection }}</td>
+        <td data-label="Book">{{ c.best_book }}</td>
+        <td class="num" data-label="Price">{{ "%+d"|format(c.best_price) }}</td>
+        <td class="num pos" data-label="Edge">{{ "%+.2f"|format(c.edge_pct * 100) }}%</td>
+        <td class="rationale" data-label="Why" title="{{ c.rationale }}">{{ c.rationale }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p>
+    <button class="act" type="submit">resume with what is ticked</button>
+    <button class="act quiet" type="submit" data-decline>decline everything</button>
+  </p>
+</form>

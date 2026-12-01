@@ -235,57 +235,23 @@ def _call_model(prompt: str):
     )
 
 
-async def pick_agent(state: FairlineState) -> dict:
-    """Generate pick candidates using Claude. Returns picks to the state for HITL review."""
-    games = state.get("games", [])
-    fair_lines = state.get("fair_lines", [])
+def build_candidates(
+    state: FairlineState,
+    games: list[GameSnapshot],
+    fair_lines: list[FairLine],
+    raw_picks: list[dict],
+) -> list[PickCandidate]:
+    """Price the model's selections.
 
-    if not games or not fair_lines:
-        logger.info("pick_agent: no games or fair lines -- skipping")
-        return {"candidates": [], "error": None}
+    Claude chooses the game, market and selection and writes the rationale.
+    Every number here is computed from the book prices instead: the no-vig
+    sharp probability, the simulation blend, the implied probability of the
+    retail price, and the edge and EV that follow, including the minimum-edge
+    filter that drops a selection the prices do not support.
 
-    prompt = _build_prompt(
-        games,
-        fair_lines,
-        state.get("team_trends"),
-        state.get("game_weather"),
-        state.get("team_injuries"),
-        state.get("team_stats"),
-        state.get("steam_signal"),
-    )
-
-    # Estimated, not probed with zero: the budget layer tests spend + cost, so a
-    # zero probe cannot refuse until the budget is already overspent.
-    verdict = cost.generation_cap.check(cost.worst_case(prompt))
-    if not verdict.allowed:
-        logger.warning("pick_agent: refused, cap tripped on %s (spent %.4f)",
-                       verdict.trip, verdict.monthly_spend)
-        return {
-            "candidates": [],
-            "error": (
-                "Monthly model budget is spent, so no picks were generated. "
-                "Research from this run is still in state."
-            ),
-        }
-
-    resp = _call_model(prompt)
-
-    # Reached for directly. A missing usage block should take the run down, not
-    # quietly skip the ledger write and leave the cap counting a budget nobody
-    # is spending from.
-    decision = cost.generation_cap.evaluate(
-        cost.call_cost(resp.usage.input_tokens, resp.usage.output_tokens)
-    )
-    if not decision.allowed:
-        logger.warning("pick_agent: that call tripped %s at %.4f",
-                       decision.trip, decision.observed)
-
-    tool_block = next((b for b in resp.content if b.type == "tool_use" and b.name == "submit_picks"), None)
-    if not tool_block:
-        logger.warning("pick_agent: Claude did not call submit_picks")
-        return {"candidates": [], "error": "Claude did not call submit_picks"}
-
-    raw_picks = tool_block.input.get("picks", [])
+    Separate from pick_agent so the demo route can price a recorded selection
+    through this exact path rather than restating figures it did not compute.
+    """
     game_map = {g.game_id: g for g in games}
     fair_map: dict[tuple[str, str], FairLine] = {(fl.game_id, fl.market): fl for fl in fair_lines}
 
@@ -345,5 +311,60 @@ async def pick_agent(state: FairlineState) -> dict:
         )
 
     candidates.sort(key=lambda p: p.edge_pct, reverse=True)
+    return candidates
+
+
+async def pick_agent(state: FairlineState) -> dict:
+    """Generate pick candidates using Claude. Returns picks to the state for HITL review."""
+    games = state.get("games", [])
+    fair_lines = state.get("fair_lines", [])
+
+    if not games or not fair_lines:
+        logger.info("pick_agent: no games or fair lines -- skipping")
+        return {"candidates": [], "error": None}
+
+    prompt = _build_prompt(
+        games,
+        fair_lines,
+        state.get("team_trends"),
+        state.get("game_weather"),
+        state.get("team_injuries"),
+        state.get("team_stats"),
+        state.get("steam_signal"),
+    )
+
+    # Estimated, not probed with zero: the budget layer tests spend + cost, so a
+    # zero probe cannot refuse until the budget is already overspent.
+    verdict = cost.generation_cap.check(cost.worst_case(prompt))
+    if not verdict.allowed:
+        logger.warning("pick_agent: refused, cap tripped on %s (spent %.4f)",
+                       verdict.trip, verdict.monthly_spend)
+        return {
+            "candidates": [],
+            "error": (
+                "Monthly model budget is spent, so no picks were generated. "
+                "Research from this run is still in state."
+            ),
+        }
+
+    resp = _call_model(prompt)
+
+    # Reached for directly. A missing usage block should take the run down, not
+    # quietly skip the ledger write and leave the cap counting a budget nobody
+    # is spending from.
+    decision = cost.generation_cap.evaluate(
+        cost.call_cost(resp.usage.input_tokens, resp.usage.output_tokens)
+    )
+    if not decision.allowed:
+        logger.warning("pick_agent: that call tripped %s at %.4f",
+                       decision.trip, decision.observed)
+
+    tool_block = next((b for b in resp.content if b.type == "tool_use" and b.name == "submit_picks"), None)
+    if not tool_block:
+        logger.warning("pick_agent: Claude did not call submit_picks")
+        return {"candidates": [], "error": "Claude did not call submit_picks"}
+
+    raw_picks = tool_block.input.get("picks", [])
+    candidates = build_candidates(state, games, fair_lines, raw_picks)
     logger.info("pick_agent: generated %d candidates", len(candidates))
     return {"candidates": candidates, "error": None}

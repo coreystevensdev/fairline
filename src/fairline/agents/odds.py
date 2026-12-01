@@ -62,6 +62,26 @@ def _derive_fair_line(game: GameSnapshot, market_key: str, source_book: str) -> 
     )
 
 
+def fair_lines_for(games: list[GameSnapshot]) -> list[FairLine]:
+    """Derive no-vig fair lines from each game's sharp reference book.
+
+    Split out of odds_agent so the demo route derives its lines through this
+    path instead of restating probabilities it did not compute. odds_agent
+    keeps the network call; this is the arithmetic that follows it.
+    """
+    fair_lines: list[FairLine] = []
+    for game in games:
+        sharp_book = best_sharp_book(game)
+        if not sharp_book:
+            logger.warning("game=%s has no sharp-line reference -- skipping", game.game_id)
+            continue
+        for market in ("h2h", "spreads", "totals"):
+            fl = _derive_fair_line(game, market, sharp_book)
+            if fl:
+                fair_lines.append(fl)
+    return fair_lines
+
+
 async def odds_agent(state: FairlineState, client: httpx.AsyncClient) -> dict:
     """Fetch current NFL odds and compute fair lines from the sharp reference."""
     sport = state.get("sport", "americanfootball_nfl")
@@ -91,16 +111,7 @@ async def odds_agent(state: FairlineState, client: httpx.AsyncClient) -> dict:
         logger.error("odds_agent: configuration error: %s", exc)
         return {"error": f"Odds fetch failed: configuration error: {exc}", "games": [], "fair_lines": []}
 
-    fair_lines: list[FairLine] = []
-    for game in games:
-        sharp_book = best_sharp_book(game)
-        if not sharp_book:
-            logger.warning("game=%s has no sharp-line reference -- skipping", game.game_id)
-            continue
-        for market in ("h2h", "spreads", "totals"):
-            fl = _derive_fair_line(game, market, sharp_book)
-            if fl:
-                fair_lines.append(fl)
+    fair_lines = fair_lines_for(games)
 
     logger.info(
         "odds_agent: found %d games, derived %d fair lines",
