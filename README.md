@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![404 tests](https://img.shields.io/badge/tests-404-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![407 tests](https://img.shields.io/badge/tests-407-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
@@ -10,7 +10,7 @@ The pages are open at **[fairline.coreystevens.dev](https://fairline.coreysteven
 
 [The gate](https://fairline.coreystevens.dev/demo) is the one you can operate. It stages a real run, pauses on the `interrupt()`, and waits for you to approve or decline before the validator sees anything. The book prices and the model's three selections are fixed; every probability, edge and EV on the page is computed by the same two functions a live run calls. Two of those three selections clear the 2% edge floor and the third is dropped on price, which is the pipeline declining a pick the model asked for.
 
-Every bookmaker builds a margin into its odds, called vig. Strip the vig out of a sharp book's line and you get that market's honest estimate of what will happen. Fairline does that to Pinnacle's lines via The Odds API, then has Claude surface the retail prices that beat it. A LangGraph `interrupt()` pauses the pipeline for approval before any bet slip is prepared, so nothing is ever placed on its own.
+Every bookmaker builds a margin into its odds, called vig. Strip the vig out of a sharp book's line and you get that market's honest estimate of what will happen. Fairline does that to Pinnacle's lines via The Odds API, then has Claude surface the retail prices that beat it. A LangGraph `interrupt()` pauses the pipeline for approval before any pick is recorded, and you can operate that pause yourself at [/demo](https://fairline.coreystevens.dev/demo). Nothing here places a wager, because no bet-slip or bookmaker-submission code exists in the repo: what it keeps is a track record, not a trading history.
 
 Each pick is signed by the agent that produced it, and those agents are graded on closing line value: did the price beat where the market finished, rather than did the bet win. That is the harder standard, and the one that separates edge from luck.
 
@@ -20,7 +20,7 @@ Retail sports bettors lose because they bet off public lines that already carry 
 
 ## Solution
 
-The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, filter picks by a minimum edge threshold, then call Claude with a forced `submit_picks` tool to generate structured pick candidates. An `interrupt()` checkpoint pauses the graph for user approval before any bet slip is finalized. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
+The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, filter picks by a minimum edge threshold, then call Claude with a forced `submit_picks` tool to generate structured pick candidates. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TD
     H --> I[User reviews candidates via GET /api/runs/id]
     I --> J[POST /api/runs/id/approve]
     J --> K[validate_agent: record CLV baseline]
-    K --> L[Bet slips prepared]
+    K --> L[END]
 ```
 
 `weather_agent`, `injury_agent`, `stats_agent`, and `signal_agent` run in parallel via LangGraph's `Send()` API and share no data dependency; all four converge on `trends_agent` before the sim runs.
@@ -436,6 +436,8 @@ python -m eval --out eval/report.json
 4. **A Pro subscription grants `is_pro` and nothing reads it.** The Stripe webhook verifies the signature and is idempotent on event id, and it does set the flag on the user row, but no route or agent checks it. The Pro tier gates nothing today.
 5. **The spend cap's ledger is in-process, so N replicas can spend N times the budget.** `generation_cap` is a module-level `CostCap` holding its history in memory. One container is one budget; two containers are two. Nothing persists it across restarts either, so a crash loop resets the month's spend to zero. The absolute per-call ceiling is what actually bounds the damage in those cases.
 6. **The pre-call estimate counts four characters per token.** Asking the API to count tokens properly costs a request of its own, on the path whose whole job is to avoid unnecessary requests. The estimate also assumes the model fills `max_tokens` when a typical answer uses about a quarter of that, so it reads high by design. That gap is why the rolling-median multiplier is 8 and not the 3 used elsewhere: measured on a real slate, a worst-case estimate judged against a median of real completions looks like a 4.5x anomaly every time, and at 3 the agent refuses from its sixth run on with nothing in the logs to explain why.
+
+7. **`bet_slips` is declared in the state and nothing fills it.** `FairlineState` carries a `list[BetSlip]`, `routes.py` initialises it to `[]`, and no node writes or reads it. There is no bet-slip stage and no code that submits anything to a book, which is why the pipeline ends at `validate_agent`. The README used to draw "Bet slips prepared" as a node and describe the gate as guarding it. The type stays because it is on the checkpoint allowlist and costs nothing there, but treat it as a placeholder rather than a feature.
 
 Another 26 are written up in [docs/known-limitations.md](docs/known-limitations.md),
 mostly per-sport data-source caveats. They are real and they are listed; they just
