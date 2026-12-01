@@ -1,6 +1,6 @@
 # Build the virtualenv here, ship only the virtualenv. uv is 37MB and the sync
 # layer carries build residue, none of which the running app needs.
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 # Pinned rather than :latest so the image is reproducible.
 COPY --from=ghcr.io/astral-sh/uv:0.8.9 /uv /usr/local/bin/uv
@@ -33,7 +33,7 @@ COPY src/ src/
 # package itself, so the runtime stage below does not need src/ at all.
 RUN uv sync --locked --no-editable
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH"
