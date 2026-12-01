@@ -1,0 +1,36 @@
+{% if recorded %}
+<p class="queue-msg" role="status" aria-live="polite">
+  Resumed. <code>validate_agent</code> received {{ recorded|length }} pick{{ '' if recorded|length == 1 else 's' }} and the graph reached the end.
+</p>
+<table>
+  <thead>
+    <tr><th>Selection</th><th>Book</th><th class="num">Price</th><th class="num">Edge</th><th>Approved at</th></tr>
+  </thead>
+  <tbody>
+    {% for r in recorded %}
+    <tr>
+      <td data-label="Selection">{{ r.selection }}</td>
+      <td data-label="Book">{{ r.book }}</td>
+      <td class="num" data-label="Price">{{ "%+d"|format(r.price) }}</td>
+      <td class="num pos" data-label="Edge">{{ "%+.2f"|format(r.edge_pct * 100) }}%</td>
+      <td data-label="Approved at">{{ r.approved_at }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="subhead">
+  Nothing was written. <code>validate_agent</code> ran with no session factory, took its own
+  no-database branch and logged it, which is what keeps a visitor's click out of the graded record.
+</p>
+{% else %}
+<p class="queue-msg" role="status" aria-live="polite">
+  {% if declined %}
+    Resumed with nothing approved. The graph reached the end and no pick was recorded, which is
+    the outcome the gate exists to make available.
+  {% else %}
+    Resumed, and none of the ticked ids matched a surfaced candidate, so all of them were dropped.
+    A stale client is safe here rather than fatal.
+  {% endif %}
+</p>
+{% endif %}
+<p><button class="act quiet" hx-post="/demo/start" hx-target="#gate" hx-swap="innerHTML">stage another</button></p>

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Fairline: the approval gate{% endblock %}
+{% block content %}
+<h1>The approval gate</h1>
+<p class="subhead">
+  The footer on every page says a human approves each pick before it ships. This is that step,
+  running. The graph below pauses on LangGraph's <code>interrupt()</code> and will not reach the
+  validator until you decide.
+</p>
+
+<p class="demo-banner" role="note">
+  Fixed inputs, real pipeline. The book prices are what the odds feed returned and the three
+  selections are what the model chose; nothing here states a figure the code did not compute.
+  Every probability, edge and EV below comes from the same two functions the live run calls,
+  <code>fair_lines_for</code> and <code>build_candidates</code>. Approving writes no rows, so the
+  record page stays the record.
+</p>
+
+<h2>Where the pause sits</h2>
+<pre class="topo" aria-label="Pipeline topology">odds ─┬─ weather ─┐
+      ├─ injury  ─┤
+      ├─ stats   ─┼─ trends ─ sim ─ pick ─<span class="topo-gate">[ you are here ]</span>─ validate
+      └─ signal  ─┘</pre>
+<p class="subhead">
+  Four research agents run in parallel, their output converges on the simulation, and the model
+  proposes from what the prices and the research say. Then it stops.
+</p>
+
+<h2>What the model asked for, and what the prices allowed</h2>
+<div class="stat-strip">
+  <div><div class="label">Selections submitted</div><div class="value">{{ submitted }}</div></div>
+  <div><div class="label">Cleared the edge floor</div><div class="value">{{ candidates|length }}</div></div>
+  <div><div class="label">Dropped on price</div><div class="value">{{ dropped|length }}</div></div>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Game</th><th>Selection</th><th>Book</th><th class="num">Price</th>
+      <th class="num">No-vig</th><th class="num">Implied</th><th class="num">Edge</th><th class="num">EV</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for c in candidates %}
+    <tr>
+      <td data-label="Game">{{ c.away_team }} @ {{ c.home_team }}</td>
+      <td data-label="Selection">{{ c.selection }}</td>
+      <td data-label="Book">{{ c.best_book }}</td>
+      <td class="num" data-label="Price">{{ "%+d"|format(c.best_price) }}</td>
+      <td class="num" data-label="No-vig">{{ "%.1f"|format(c.sharp_probability * 100) }}%</td>
+      <td class="num" data-label="Implied">{{ "%.1f"|format(c.implied_probability * 100) }}%</td>
+      <td class="num pos" data-label="Edge">{{ "%+.2f"|format(c.edge_pct * 100) }}%</td>
+      <td class="num pos" data-label="EV">{{ "%+.2f"|format(c.ev_pct * 100) }}%</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% if dropped %}
+<h2>The one it refused</h2>
+{% for d in dropped %}
+<div class="empty refused">
+  <p>
+    The model asked for <strong>{{ d.selection }}</strong> and said: &ldquo;{{ d.rationale }}&rdquo;
+  </p>
+  <p>
+    <code>build_candidates</code> dropped it. The best retail price on that side implies a higher
+    probability than the no-vig line does, so there is no edge to take, and the 2% floor is below
+    zero here rather than merely thin. The model's confidence does not enter that decision.
+  </p>
+</div>
+{% endfor %}
+{% endif %}
+
+<h2>Your turn</h2>
+<p class="subhead">
+  Staging a run invokes the real graph. It will pause at <code>hitl_review</code> and wait.
+</p>
+<div id="gate">
+  <button class="act" hx-post="/demo/start" hx-target="#gate" hx-swap="innerHTML">stage the run</button>
+</div>
+<script>
+// Delegated, because the gate arrives as a swapped fragment. Declining clears
+// the boxes and submits the same form, so the server sees an empty approved
+// list rather than a second endpoint that means "none".
+document.getElementById("gate").addEventListener("click", function (e) {
+  var btn = e.target.closest("[data-decline]");
+  if (!btn) return;
+  var form = btn.closest("form");
+  if (!form) return;
+  form.querySelectorAll('input[name="approved"]').forEach(function (box) {
+    box.checked = false;
+  });
+});
+</script>
+{% endblock %}
