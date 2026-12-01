@@ -39,6 +39,7 @@ from functools import partial
 
 import httpx
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, StateGraph
 from langgraph.types import Send, interrupt
 
@@ -47,11 +48,51 @@ from fairline.agents.pick import pick_agent
 from fairline.agents.signal import signal_agent
 from fairline.agents.stats import stats_agent
 from fairline.agents.validate import validate_agent
-from fairline.state import ApprovedPick, FairlineState
+from fairline.state import (
+    ApprovedPick,
+    BetSlip,
+    FairLine,
+    FairlineState,
+    GameSnapshot,
+    PickCandidate,
+    SimLine,
+)
 from fairline.injuries import injury_agent
 from fairline.sim import sim_agent
 from fairline.weather import weather_agent
 from fairline.trends import trends_agent
+
+
+# Every model that crosses a checkpoint. Enumerated by round-tripping a full
+# state through the permissive serializer and reading back the types it said it
+# would have to allow, rather than by reasoning about the state definition.
+# Nested models (BookmakerOdds, MarketOdds, Outcome) are absent on purpose:
+# GameSnapshot serializes as one blob and carries them.
+#
+# The warning understates this. Under LANGGRAPH_STRICT_MSGPACK a blocked type
+# does not raise, it deserializes to a plain dict, so the resume path would fail
+# as "'dict' object has no attribute 'pick_id'" inside _hitl_review and look
+# like a logic bug rather than a serialization one. langgraph is pinned
+# >=1.0.10,<2 and strict mode is announced for a future version, so an allowlist
+# that is merely nearly complete is worse than none: today's types warn, and a
+# missing one would silently become a dict.
+_CHECKPOINTED_MODELS = (
+    ApprovedPick,
+    BetSlip,  # declared in FairlineState, populated by nothing yet; cheap to allow
+    FairLine,
+    GameSnapshot,
+    PickCandidate,
+    SimLine,
+)
+
+
+def checkpoint_serde() -> JsonPlusSerializer:
+    """A serializer that admits this app's state models and nothing else.
+
+    Classes rather than ("module", "name") pairs because the allowlist accepts
+    either, and a class entry follows a rename.
+    """
+    return JsonPlusSerializer(allowed_msgpack_modules=list(_CHECKPOINTED_MODELS))
 
 
 async def _hitl_review(state: FairlineState) -> dict:
@@ -142,5 +183,5 @@ def build_graph(client: httpx.AsyncClient, session_factory=None, checkpointer=No
     g.add_edge("hitl_review", "validate_agent")
     g.add_edge("validate_agent", END)
 
-    cp = checkpointer or MemorySaver()
+    cp = checkpointer or MemorySaver(serde=checkpoint_serde())
     return g.compile(checkpointer=cp)

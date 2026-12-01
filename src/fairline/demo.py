@@ -33,6 +33,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command
 
 from fairline.agents.odds import fair_lines_for
+from fairline.graph import _hitl_review, checkpoint_serde
 from fairline.agents.pick import build_candidates
 from fairline.agents.validate import validate_agent
 from fairline.state import (
@@ -191,8 +192,6 @@ def _build_demo_graph(checkpointer):
     session factory, so it takes its own no-database branch and writes nothing:
     a visitor approving here must not add rows to the record page.
     """
-    from fairline.graph import _hitl_review
-
     g = StateGraph(FairlineState)
     g.add_node("hitl_review", _hitl_review)
     g.add_node("validate_agent", validate_agent)
@@ -205,7 +204,7 @@ def _build_demo_graph(checkpointer):
 async def start_run(run_id: str) -> list[dict]:
     """Stage a paused run and return the candidates awaiting approval."""
     candidates, _ = priced_selections()
-    checkpointer = MemorySaver()
+    checkpointer = MemorySaver(serde=checkpoint_serde())
     graph = _build_demo_graph(checkpointer)
 
     while len(_runs) >= _MAX_LIVE_RUNS:
