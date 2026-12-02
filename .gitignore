@@ -16,3 +16,6 @@ AGENTS.md
 fairline-dev.db
 
 .claude/
+
+# pytest-cov writes this on every --cov run
+.coverage
