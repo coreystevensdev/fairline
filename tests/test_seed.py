@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from fairline.db.models import Base
 
+
 @pytest.fixture
 async def session_factory():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -25,7 +26,6 @@ async def session_factory():
     factory = async_sessionmaker(engine, expire_on_commit=False)
     yield factory
     await engine.dispose()
-
 
 
 @pytest.mark.asyncio
@@ -69,7 +69,9 @@ async def test_every_unit_figure_matches_the_grader(session_factory):
         picks = (await s.execute(select(Pick))).scalars().all()
 
     for p in picks:
-        assert p.profit_units == pytest.approx(_profit_units(p.price, p.result), abs=1e-9)
+        assert p.profit_units == pytest.approx(
+            _profit_units(p.price, p.result), abs=1e-9
+        )
 
 
 @pytest.mark.asyncio
@@ -82,7 +84,9 @@ async def test_a_losing_pick_can_still_beat_the_close(session_factory):
         picks = (await s.execute(select(Pick))).scalars().all()
 
     losers_beating_close = [p for p in picks if p.result == "loss" and p.clv > 0]
-    assert losers_beating_close, "no losing pick with positive CLV, the demo makes no argument"
+    assert losers_beating_close, (
+        "no losing pick with positive CLV, the demo makes no argument"
+    )
 
 
 @pytest.mark.asyncio
@@ -117,3 +121,41 @@ async def test_more_than_one_agent_is_represented(session_factory):
         picks = (await s.execute(select(Pick))).scalars().all()
 
     assert len({p.source for p in picks}) >= 3
+
+
+async def test_seed_demo_is_idempotent_and_reset_rewrites(session_factory):
+    first = await seed_demo(session_factory)
+    assert first["picks"] > 0
+
+    again = await seed_demo(session_factory)
+    assert again == {"picks": 0, "candidates": 0}
+
+    after_reset = await seed_demo(session_factory, reset=True)
+
+    # reset has to delete before writing, or the demo pages double up every
+    # time someone re-seeds.
+    assert after_reset == first
+    async with session_factory() as session:
+        picks = (await session.execute(select(Pick))).scalars().all()
+    assert len(picks) == first["picks"]
+
+
+async def test_seed_demo_reuses_an_existing_user_and_run(session_factory):
+    from fairline.db.models import Run, User
+    from fairline.seed import DEMO_EMAIL, DEMO_RUN_ID
+
+    async with session_factory() as session:
+        session.add(User(id=DEMO_USER_ID, email=DEMO_EMAIL))
+        session.add(Run(id=DEMO_RUN_ID, user_id=DEMO_USER_ID, status="complete"))
+        await session.commit()
+
+    written = await seed_demo(session_factory)
+
+    # A part-built demo is the normal state after a failed seed. Adding a
+    # second row on either primary key would fail the flush and lose the picks.
+    assert written["picks"] > 0
+    async with session_factory() as session:
+        users = (await session.execute(select(User))).scalars().all()
+        runs = (await session.execute(select(Run))).scalars().all()
+    assert len(users) == 1
+    assert len(runs) == 1
