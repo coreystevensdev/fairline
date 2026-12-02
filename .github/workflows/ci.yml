@@ -22,9 +22,28 @@ jobs:
       # dependency graph scans. --locked rather than --frozen: both install from
       # the lock but only --locked fails when it no longer matches pyproject,
       # which replaces the separate `uv lock --check` step this had.
-      - run: |
-          pip install --quiet uv
-          uv sync --locked --extra dev
+      # setup-uv reading pyproject rather than `pip install uv`, which took
+      # whatever was latest that morning. The floor lives in [tool.uv]
+      # required-version, so one declaration binds CI and a local checkout alike.
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          version-file: pyproject.toml
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+
+      # The Dockerfile pin is a COPY --from, which Dependabot's docker ecosystem
+      # cannot see because it only parses FROM lines. That is how uv sat 16 months
+      # and seven advisories behind here. Nothing will tell us if it drifts again,
+      # so this asserts it against the same floor.
+      - name: The image pin satisfies the uv floor
+        run: |
+          floor=$(grep -oE 'required-version = ">=[0-9.]+"' pyproject.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          pin=$(grep -oE 'astral-sh/uv:[0-9.]+' Dockerfile | cut -d: -f2)
+          [ -n "$floor" ] && [ -n "$pin" ] || { echo "could not read floor=$floor pin=$pin"; exit 1; }
+          lowest=$(printf '%s\n%s\n' "$floor" "$pin" | sort -V | head -1)
+          [ "$lowest" = "$floor" ] || {
+            echo "Dockerfile pins uv $pin, below the $floor floor in pyproject"; exit 1; }
+          echo "Dockerfile pins uv $pin, floor is $floor"
       # 23 errors had accumulated with no lint step, including ten unused
       # imports and four named lambdas in sim.py, the quant core.
       - name: Lint
