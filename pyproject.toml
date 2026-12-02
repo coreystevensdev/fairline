@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 86.34% across 538 tests, 41 partial branches left.
+# uses: 86.73% across 547 tests, 37 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -71,11 +71,17 @@ source = ["src/fairline"]
 #   clients/odds_api  8 partials -> 0,  83.65% -> 94.34%
 #   steam.py          8 partials -> 0,  88.21% -> 100.0%
 #
+#   api/routes.py    6 partials -> 0,  52.70% -> 100.0%
+#
 # api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
 # so it needed test surface rather than guard tests. Read endpoints took it to
-# 73.3%, then a fake graph object covering start/poll/approve took it to 94.0%
-# with 11 uncovered lines and 4 partials, all four in the stripe webhook, which
-# has its own test file.
+# 73.3%, then a fake graph object covering start/poll/approve took it to 94.0%,
+# and the stripe webhook's own file closed the rest. The webhook was the only
+# place where the missing arcs hid a behavioural gap rather than a guard: every
+# test it had used customer.subscription.created, so nothing distinguished the
+# grant path from the revoke path and a transposed event type would have read as
+# correct. One arc there is inert in both directions, the guard that keeps the
+# dedup set to real event ids, since an id-less event is replayed either way.
 #
 # Partials went 6 to 7 and back to 4 along the way: reaching new code exposes
 # half-taken branches that were previously wholly unexecuted, so a rising count
