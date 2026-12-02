@@ -817,3 +817,299 @@ async def test_team_home_surface_returns_none_with_no_home_games():
         surface = await _team_home_surface(session, "Kansas City Chiefs", "americanfootball_nfl")
     assert surface is None
     await engine.dispose()
+
+
+# grade_prop_picks and its selection parser held seven partial conditionals, and
+# the two that matter are a losing prop and an "Under" selection: neither had
+# ever been exercised, so the loss branch and the second loop iteration in
+# _parse_prop_selection were dead in the suite while live in production.
+
+
+def _prop_pick(**overrides):
+    from fairline.db.models import Pick
+
+    fields = dict(
+        id="prop-x",
+        user_id="u1",
+        run_id="matchup:1",
+        sport="americanfootball_nfl",
+        game_id="evt-1",
+        home_team="Kansas City Chiefs",
+        away_team="Las Vegas Raiders",
+        commence_time=NOW - timedelta(days=70),
+        market="player_pass_yds",
+        selection="Patrick Mahomes Over 275.5",
+        book="draftkings",
+        price=105,
+        sharp_probability=0.51,
+        blended_probability=0.51,
+        edge_pct=0.03,
+        ev_pct=0.04,
+        confidence="medium",
+        rationale="test",
+        source="matchup",
+        approved_at=NOW - timedelta(days=71),
+    )
+    fields.update(overrides)
+    return Pick(**fields)
+
+
+class TestParsePropSelection:
+    def test_under_takes_the_second_loop_iteration(self):
+        """Only " Over " selections had ever been parsed, so the loop never
+        reached its second element and Under was untested."""
+        from fairline.matchup import _parse_prop_selection
+
+        assert _parse_prop_selection("Patrick Mahomes Under 275.5") == (
+            "Patrick Mahomes",
+            "Under",
+            275.5,
+        )
+
+    def test_selection_naming_neither_side_returns_none(self):
+        from fairline.matchup import _parse_prop_selection
+
+        assert _parse_prop_selection("Patrick Mahomes 275.5") is None
+
+    def test_unparseable_line_returns_none(self):
+        from fairline.matchup import _parse_prop_selection
+
+        assert _parse_prop_selection("Patrick Mahomes Over three hundred") is None
+
+
+async def test_grade_prop_picks_grades_a_loss(session_factory):
+    """The loss branch was never taken. A prop that misses has to write
+    profit_units -1.0, not leave the pick ungraded."""
+    from fairline.db.models import Pick
+    from fairline.matchup import grade_prop_picks
+
+    async with session_factory() as session:
+        session.add(_pg(10, 240.0))
+        session.add(_prop_pick(selection="Patrick Mahomes Over 275.5"))
+        await session.commit()
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+        pg = (await session.execute(select(PlayerGame))).scalars().one()
+        pick.commence_time = pg.game_date
+        await session.commit()
+
+    assert await grade_prop_picks(session_factory) == {"graded": 1, "missed": 0}
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+    assert pick.result == "loss"
+    assert pick.profit_units == pytest.approx(-1.0)
+
+
+async def test_grade_prop_picks_grades_an_under_that_wins(session_factory):
+    """Under flips the diff, so a low actual is the winning side."""
+    from fairline.db.models import Pick
+    from fairline.matchup import grade_prop_picks
+
+    async with session_factory() as session:
+        session.add(_pg(10, 240.0))
+        session.add(_prop_pick(selection="Patrick Mahomes Under 275.5"))
+        await session.commit()
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+        pg = (await session.execute(select(PlayerGame))).scalars().one()
+        pick.commence_time = pg.game_date
+        await session.commit()
+
+    assert await grade_prop_picks(session_factory) == {"graded": 1, "missed": 0}
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+    assert pick.result == "win"
+
+
+async def test_grade_prop_picks_counts_an_unparseable_selection_as_missed(session_factory):
+    """A selection the parser refuses is missed, not an exception. Nothing
+    retried later will make it parse."""
+    from fairline.db.models import Pick
+    from fairline.matchup import grade_prop_picks
+
+    async with session_factory() as session:
+        session.add(_prop_pick(selection="Patrick Mahomes 275.5"))
+        await session.commit()
+
+    assert await grade_prop_picks(session_factory) == {"graded": 0, "missed": 1}
+    async with session_factory() as session:
+        assert (await session.execute(select(Pick))).scalars().one().result is None
+
+
+async def test_grade_prop_picks_walks_past_a_row_that_does_not_match(session_factory):
+    """Two box scores for the same player: one outside the window, one inside.
+    The loop has to keep going rather than taking the first row it sees."""
+    from fairline.db.models import Pick
+    from fairline.matchup import grade_prop_picks
+
+    async with session_factory() as session:
+        session.add(_pg(3, 999.0))   # weeks earlier, far outside the one-day window
+        session.add(_pg(10, 291.0))  # the game the pick is for
+        session.add(_prop_pick())
+        await session.commit()
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+        rows = (await session.execute(select(PlayerGame))).scalars().all()
+        target = max(rows, key=lambda r: r.game_date)
+        pick.commence_time = target.game_date
+        await session.commit()
+
+    assert await grade_prop_picks(session_factory) == {"graded": 1, "missed": 0}
+    async with session_factory() as session:
+        pick = (await session.execute(select(Pick))).scalars().one()
+    # 291 against 275.5 is a win; had it grabbed the week-3 row it would also
+    # win, so assert the units came from price 105 and not from a 999 blowout
+    assert pick.result == "win"
+    assert pick.profit_units == pytest.approx(1.05)
+
+
+async def test_grade_prop_picks_accepts_aware_datetimes_from_the_database():
+    """SQLite returns naive datetimes, so every test above takes the re-stamp
+    branch. Postgres returns aware ones and that path has to work too."""
+    from fairline.matchup import grade_prop_picks
+
+    pick = _prop_pick(commence_time=NOW)
+
+    class _Row:
+        player = "Patrick Mahomes"
+        game_date = NOW  # tz-aware, as Postgres returns it
+        passing_yards = 291.0
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _Session:
+        def __init__(self):
+            self._calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, _stmt):
+            self._calls += 1
+            return _Result([pick] if self._calls == 1 else [_Row()])
+
+        async def commit(self):
+            return None
+
+    assert await grade_prop_picks(lambda: _Session()) == {"graded": 1, "missed": 0}
+    assert pick.result == "win"
+
+
+# Four more partials, all the skip-this-row side of a guard or a result bucket
+# that had only ever seen one outcome.
+
+
+async def test_angle_report_counts_losses_pushes_and_a_missing_clv(session_factory):
+    """Every graded pick the report had seen was a win with a CLV, so the loss
+    bucket, the push fall-through, and the clv-is-None skip were all dead."""
+    from fairline.matchup import angle_report
+
+    async with session_factory() as session:
+        session.add(_prop_pick(id="w", angles="road_dog", result="win", profit_units=1.05, clv=0.01))
+        session.add(_prop_pick(id="l", angles="road_dog", result="loss", profit_units=-1.0, clv=-0.02))
+        session.add(_prop_pick(id="p", angles="road_dog", result="push", profit_units=0.0, clv=None))
+        await session.commit()
+
+    report = await angle_report(session_factory)
+
+    assert report["road_dog"]["count"] == 3
+    assert report["road_dog"]["wins"] == 1
+    assert report["road_dog"]["losses"] == 1
+    # the push is counted and banked but is neither a win nor a loss
+    assert report["road_dog"]["units"] == pytest.approx(0.05)
+    # averaged over the two picks that have one, not over all three
+    assert report["road_dog"]["avg_clv"] == pytest.approx(-0.005)
+
+
+def test_game_context_skips_a_row_with_a_blank_team_code():
+    """A blank home or away code would otherwise key the context dict on "",
+    which then matches every player whose team lookup failed."""
+    from fairline.matchup import build_game_context
+
+    csv_text = (
+        "season,week,home_team,away_team,weekday,gametime,surface,temp,wind\n"
+        "2025,10,KC,,Sunday,13:00,grass,55,8\n"
+    )
+    context = build_game_context(csv_text)
+
+    assert ("KC", 2025, 10) in context
+    assert ("", 2025, 10) not in context
+    assert len(context) == 1
+
+
+def test_parse_player_stats_skips_an_unknown_team_code():
+    """NFL_TEAMS is the whitelist. A relocation or a typo upstream should drop
+    the row rather than store a null team."""
+    csv_text = (
+        "player_display_name,position,recent_team,opponent_team,season,week,"
+        "passing_yards,rushing_yards,receiving_yards,receptions\n"
+        "Patrick Mahomes,QB,KC,LV,2025,10,291,12,,\n"
+        "Someone Else,QB,ZZZ,LV,2025,10,250,0,,\n"
+    )
+    rows = parse_player_stats(csv_text, {("KC", 2025, 10): NOW, ("ZZZ", 2025, 10): NOW})
+
+    assert [r.player for r in rows] == ["Patrick Mahomes"]
+
+
+def test_parse_player_stats_skips_a_row_with_no_numeric_stats():
+    """Non-numeric in every stat column is the same as an empty row: there is
+    nothing to grade a prop against."""
+    csv_text = (
+        "player_display_name,position,recent_team,opponent_team,season,week,"
+        "passing_yards,rushing_yards,receiving_yards,receptions\n"
+        "Patrick Mahomes,QB,KC,LV,2025,10,291,12,,\n"
+        "Ghost Player,QB,KC,LV,2025,10,n/a,n/a,n/a,n/a\n"
+    )
+    rows = parse_player_stats(csv_text, {("KC", 2025, 10): NOW})
+
+    assert [r.player for r in rows] == ["Patrick Mahomes"]
+
+
+def test_splits_use_the_opponent_passed_in_rather_than_the_last_one_played():
+    """Every existing call let opponent default to None, so the branch that
+    honours an explicit opponent was never taken. create_matchup_candidates
+    passes the upcoming opponent, so that is the production path: the
+    vs_opponent split has to be about who is next, not who was last."""
+    games = [
+        _pg(10, 300.0, opponent="Las Vegas Raiders"),
+        _pg(9, 310.0, opponent="Denver Broncos"),
+        _pg(8, 200.0, opponent="Denver Broncos"),
+    ]
+
+    inferred = compute_prop_splits(games, "passing_yards", 275.5)
+    explicit = compute_prop_splits(games, "passing_yards", 275.5, opponent="Denver Broncos")
+
+    # most recent game is week 10 against the Raiders, so the default infers them
+    assert inferred["vs_opponent"] == (1, 1)
+    # passed explicitly, it pools the two Denver games: one over 275.5, one under
+    assert explicit["vs_opponent"] == (1, 2)
+
+
+def test_splits_with_no_played_games_are_all_empty():
+    """No box scores at all: every split is (0, 0) rather than an IndexError on
+    played[0]."""
+    splits = compute_prop_splits([], "passing_yards", 275.5)
+
+    assert splits["last_5"] == (0, 0)
+    assert splits["season"] == (0, 0)
+    assert splits["vs_opponent"] == (0, 0)
+
+
+def test_combine_splits_falls_back_to_the_market_when_no_split_has_attempts():
+    """Zero total weight means no split carried any information. Returning the
+    market number is the humility clause: with nothing to say, say what the
+    market says rather than dividing by zero."""
+    splits = {"last_5": (0, 0), "season": (0, 0), "vs_opponent": (0, 0)}
+
+    assert combine_splits(splits, base_rate=0.5, market_fair=0.53) == 0.53
