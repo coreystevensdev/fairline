@@ -10,7 +10,14 @@ import pytest
 import httpx
 import respx
 
-from fairline.clients.odds_api import fetch_odds, fetch_scores, fetch_sports, _parse_game
+from fairline.clients.odds_api import (
+    _api_key,
+    _parse_game,
+    _parse_score,
+    fetch_odds,
+    fetch_scores,
+    fetch_sports,
+)
 
 
 _FAKE_KEY = "test-api-key"
@@ -256,3 +263,189 @@ async def test_fetch_odds_rejects_unknown_sport():
     async with httpx.AsyncClient() as client:
         with pytest.raises(ValueError):
             await fetch_odds(client, "cricket_ipl")
+
+
+# Eight partial branches in this module, every one a malformed-payload or
+# bad-argument path. These are the only places the client decides what to do
+# with something the vendor sent that it did not expect, so they are worth
+# pinning even though none of them is reachable from a happy-path test.
+
+
+def test_api_key_missing_raises_rather_than_sending_an_empty_key(monkeypatch):
+    """An empty apiKey would be sent as a query parameter and come back 401,
+    which reads as an outage. Failing here names the cause."""
+    monkeypatch.delenv("ODDS_API_KEY", raising=False)
+
+    with pytest.raises(RuntimeError, match="ODDS_API_KEY is not set"):
+        _api_key()
+
+
+def test_parse_game_skips_a_bookmaker_with_no_key_or_title():
+    """A bookmaker entry with either field missing cannot be matched against
+    RETAIL_BOOKS or the sharp list, so keeping it would put a nameless book in
+    the snapshot."""
+    raw = {
+        "id": "g1",
+        "sport_key": "americanfootball_nfl",
+        "commence_time": "2026-01-15T20:00:00Z",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "bookmakers": [
+            {"key": "pinnacle", "markets": []},          # no title
+            {"title": "DraftKings", "markets": []},       # no key
+            {
+                "key": "fanduel",
+                "title": "FanDuel",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Kansas City Chiefs", "price": -120},
+                            {"name": "Las Vegas Raiders", "price": 100},
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
+
+    game = _parse_game(raw)
+
+    assert game is not None
+    assert [bm.key for bm in game.bookmakers] == ["fanduel"]
+
+
+def test_parse_game_skips_a_market_with_no_key():
+    """Markets are looked up by key everywhere downstream, so a keyless one is
+    unreachable data rather than a market with an empty name."""
+    raw = {
+        "id": "g1",
+        "sport_key": "americanfootball_nfl",
+        "commence_time": "2026-01-15T20:00:00Z",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "bookmakers": [
+            {
+                "key": "fanduel",
+                "title": "FanDuel",
+                "markets": [
+                    # absent key and empty-string key are different inputs: the
+                    # first is what .get() returns, the second is what the feed
+                    # has actually sent, and only the falsy check catches both
+                    {"outcomes": [{"name": "Kansas City Chiefs", "price": -120}]},
+                    {"key": "", "outcomes": [{"name": "Kansas City Chiefs", "price": -120}]},
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Kansas City Chiefs", "price": -120},
+                            {"name": "Las Vegas Raiders", "price": 100},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    game = _parse_game(raw)
+
+    assert game is not None
+    assert [m.key for m in game.bookmakers[0].markets] == ["h2h"]
+
+
+@respx.mock
+async def test_fetch_odds_drops_a_game_the_parser_refuses():
+    """One good game and one missing its teams. The bad one is skipped rather
+    than taking the whole fetch down, because a single malformed row should not
+    cost the other games on the slate."""
+    payload = [
+        {"id": "broken", "sport_key": "americanfootball_nfl"},  # no teams
+        {
+            "id": "ok",
+            "sport_key": "americanfootball_nfl",
+            "commence_time": "2026-01-15T20:00:00Z",
+            "home_team": "Kansas City Chiefs",
+            "away_team": "Las Vegas Raiders",
+            "bookmakers": [],
+        },
+    ]
+    respx.get(f"{_ODDS_BASE}/sports/americanfootball_nfl/odds/").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+
+    async with httpx.AsyncClient() as client:
+        games = await fetch_odds(client, "americanfootball_nfl")
+
+    assert [g.game_id for g in games] == ["ok"]
+
+
+async def test_fetch_scores_rejects_an_unsupported_sport():
+    """Raises before the request is built, so an unsupported sport costs no API
+    call against the monthly quota."""
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="unsupported sport"):
+            await fetch_scores(client, "cricket_ipl")
+
+
+async def test_fetch_event_props_rejects_an_unsupported_sport():
+    from fairline.clients.odds_api import fetch_event_props
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="unsupported sport"):
+            await fetch_event_props(client, "cricket_ipl", "evt-1")
+
+
+class TestParseScore:
+    def test_missing_id_or_teams_returns_none(self):
+        assert _parse_score({"home_team": "A", "away_team": "B"}) is None
+        assert _parse_score({"id": "g1", "away_team": "B"}) is None
+        assert _parse_score({"id": "g1", "home_team": "A"}) is None
+
+    def test_a_score_entry_naming_neither_team_is_ignored(self):
+        """The feed has carried entries for a third name before. Matching on
+        neither branch has to leave both scores alone rather than assign the
+        value to whichever was checked last."""
+        score = _parse_score({
+            "id": "g1",
+            "completed": True,
+            "home_team": "Kansas City Chiefs",
+            "away_team": "Las Vegas Raiders",
+            "scores": [
+                {"name": "Kansas City Chiefs", "score": "27"},
+                {"name": "Las Vegas Raiders", "score": "20"},
+                # last on purpose: an else: instead of the elif would overwrite
+                # away_score with this, and an earlier position would be masked
+                # by the Raiders entry landing after it
+                {"name": "Some Other Team", "score": "99"},
+            ],
+        })
+
+        assert (score.home_score, score.away_score) == (27, 20)
+
+
+@respx.mock
+async def test_fetch_scores_drops_a_score_the_parser_refuses():
+    """Same shape as the odds fetch: one malformed row should not cost the rest
+    of the slate. This is the scores loop rather than the odds loop; they have
+    separate parsers and separate skip branches."""
+    payload = [
+        {"id": "broken"},  # no teams
+        {
+            "id": "ok",
+            "completed": True,
+            "home_team": "Kansas City Chiefs",
+            "away_team": "Las Vegas Raiders",
+            "scores": [
+                {"name": "Kansas City Chiefs", "score": "27"},
+                {"name": "Las Vegas Raiders", "score": "20"},
+            ],
+        },
+    ]
+    respx.get(f"{_ODDS_BASE}/sports/americanfootball_nfl/scores/").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+
+    async with httpx.AsyncClient() as client:
+        scores = await fetch_scores(client, "americanfootball_nfl")
+
+    assert [s.game_id for s in scores] == ["ok"]
+    assert (scores[0].home_score, scores[0].away_score) == (27, 20)

@@ -138,7 +138,10 @@ def detect_steam(
         old_by_name = {r.outcome: r for r in old_group}
         for new_row in new_group:
             old_row = old_by_name.get(new_row.outcome)
-            if old_row is None or new_row.outcome not in old_fair:
+            # old_by_name and old_fair are both keyed off old_group, so the
+            # second half of the old `or new_row.outcome not in old_fair` could
+            # never differ from this and no test could reach it.
+            if old_row is None:
                 continue
             prob_move = new_fair[new_row.outcome] - old_fair[new_row.outcome]
             key_cross = (
@@ -382,11 +385,14 @@ async def approve_steam_candidate(session_factory, candidate_id: str, user_id: s
         # SQLite the tests use does.
         if claimed.rowcount != 1:
             return None
+        # scalar_one, not scalar_one_or_none: the UPDATE above matched exactly one
+        # row in this transaction, so the row exists and a None here would be an
+        # impossible state. The old `if cand is None: return None` could not be
+        # reached by any test, and swallowing it would hide a broken claim rather
+        # than report one.
         cand = (
             await session.execute(sa_select(SteamCandidate).where(SteamCandidate.id == candidate_id))
-        ).scalar_one_or_none()
-        if cand is None:
-            return None
+        ).scalar_one()
         pick_id = str(uuid.uuid4())
         session.add(
             Pick(
