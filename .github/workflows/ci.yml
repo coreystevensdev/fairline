@@ -49,7 +49,7 @@ jobs:
       - name: Lint
         run: uv run --frozen ruff check --select F,E4,E7,E9 src/ tests/
 
-      - run: uv run --frozen pytest -q
+      - run: uv run --frozen pytest -q --cov
         env:
           ODDS_API_KEY: test-key
           ANTHROPIC_API_KEY: test-key

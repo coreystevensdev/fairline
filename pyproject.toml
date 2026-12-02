@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "respx>=0.23", "httpx", "aiosqlite>=0.20", "ruff>=0.8"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "respx>=0.23", "httpx", "aiosqlite>=0.20", "ruff>=0.8", "pytest-cov>=5"]
 
 [tool.uv]
 # Floor, not a pin. uv 0.8.9 was in seven advisories, the one that mattered
@@ -47,3 +47,22 @@ packages = ["src/fairline"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = ["integration: requires live API keys"]
+
+[tool.coverage.run]
+source = ["src/fairline"]
+
+[tool.coverage.report]
+# Ratchet, not target. Measured 2026-12-01 with the same invocation CI uses:
+# 81.73% of statements across 407 tests. The floor is a point under that
+# actual rather than under the rounded display, so a real drop fails and
+# normal movement does not.
+#
+# fail_under lives here rather than as a CI flag so a local pytest --cov
+# enforces the same number.
+# precision 2 is load-bearing, not cosmetic. coverage.py compares fail_under
+# against the total rounded to `precision` places, so at the default 0 a floor
+# of N only fires below N minus 0.5: a measured 93.68% printed "FAIL ... not reached"
+# and still exited 0. Two places makes the comparison mean what the number says.
+precision = 2
+fail_under = 80
+show_missing = true
