@@ -18,6 +18,7 @@ from fairline.clv import (
     grade_pick,
     grade_results,
     settle_closing_lines,
+    sim_clv_report,
 )
 from fairline.db.models import Base, Pick
 from fairline.state import (
@@ -360,3 +361,148 @@ async def test_agent_report_scopes_to_one_user_when_asked(session_factory):
     # default stays every user, which is what the operator's CLI report wants
     everyone = await agent_report(session_factory)
     assert everyone["model"]["count"] == 2
+
+
+# Every guard below was reachable and untested: branch coverage reported the
+# module at 8 partial conditionals, all of them the refusal side of a check.
+# These are the paths that decide whether a pick is scored, skipped, or counted
+# as missed, so a wrong answer here is wrong money rather than a wrong log line.
+
+
+def test_closing_line_without_a_sharp_book_returns_none():
+    """Only pinnacle, betonlineag and mybookieag count as sharp. A board of
+    retail books has no reference price, so there is nothing to devig against."""
+    game = _game().model_copy(
+        update={
+            "bookmakers": [
+                BookmakerOdds(
+                    key="draftkings",
+                    title="DraftKings",
+                    markets=[
+                        MarketOdds(
+                            key="spreads",
+                            outcomes=[
+                                Outcome(name="Kansas City Chiefs", price=-120, point=-3.5),
+                                Outcome(name="Las Vegas Raiders", price=100, point=3.5),
+                            ],
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    assert closing_line_for_selection(game, "spreads", "Kansas City Chiefs -3.5") is None
+
+
+async def test_settle_defaults_now_to_the_current_time(session_factory):
+    """now=None is the production path: the CLI passes nothing and the window is
+    measured from the clock. KICKOFF is in the past, so a real now settles it."""
+    async with session_factory() as session:
+        session.add(_pick())
+        await session.commit()
+
+    counts = await settle_closing_lines([_game()], session_factory)
+
+    assert counts == {"settled": 1, "missed": 0, "pending": 0}
+
+
+async def test_settle_accepts_an_already_aware_commence_time(session_factory):
+    """SQLite hands back naive datetimes and the code re-stamps them as UTC.
+    Postgres does not, so the already-aware path has to work too, and it is
+    the one a deployed run actually takes."""
+
+    class _Row:
+        def __init__(self):
+            self.id = "pick-aware"
+            self.game_id = "game-1"
+            self.market = "spreads"
+            self.selection = "Kansas City Chiefs -3.5"
+            self.price = -108
+            self.commence_time = KICKOFF  # tz-aware, as Postgres returns it
+            self.closing_price = None
+            self.closing_point = None
+            self.closing_probability = None
+            self.clv = None
+
+    row = _Row()
+
+    class _Result:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [row]
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, _stmt):
+            return _Result()
+
+        async def commit(self):
+            return None
+
+    counts = await settle_closing_lines(
+        [_game()], lambda: _Session(), now=KICKOFF - timedelta(minutes=5)
+    )
+
+    assert counts == {"settled": 1, "missed": 0, "pending": 0}
+    assert row.closing_price == -120
+    assert row.clv == pytest.approx(row.closing_probability - american_to_prob(-108))
+
+
+class TestGradePickRefusals:
+    """grade_pick's own guards. grade_results checks `completed` before calling
+    it, so reaching these needs a direct call."""
+
+    def test_incomplete_game_returns_none(self):
+        assert grade_pick("spreads", "Kansas City Chiefs -3.5", -108, _score(completed=False)) is None
+
+    def test_missing_home_score_returns_none(self):
+        score = _score().model_copy(update={"home_score": None})
+        assert grade_pick("spreads", "Kansas City Chiefs -3.5", -108, score) is None
+
+    def test_missing_away_score_returns_none(self):
+        score = _score().model_copy(update={"away_score": None})
+        assert grade_pick("spreads", "Kansas City Chiefs -3.5", -108, score) is None
+
+    def test_totals_side_that_is_neither_over_nor_under_returns_none(self):
+        # Parses as a number, so it clears the float() guard and lands on the
+        # side check. A typo here would otherwise grade as Under.
+        assert grade_pick("totals", "Sideways 47.5", -108, _score()) is None
+
+    def test_market_outside_the_three_known_ones_returns_none(self):
+        assert grade_pick("team_totals", "Kansas City Chiefs 24.5", -108, _score()) is None
+
+
+async def test_grade_results_counts_an_ungradeable_pick_as_missed(session_factory):
+    """Completed game, matched game_id, and still nothing to grade: the selection
+    names a team that is not in the fixture. That is missed, not pending, because
+    waiting longer will not help."""
+    async with session_factory() as session:
+        session.add(_pick(selection="Denver Broncos -3.5"))
+        await session.commit()
+
+    counts = await grade_results([_score()], session_factory)
+
+    assert counts == {"graded": 0, "pending": 0, "missed": 1}
+    async with session_factory() as session:
+        stored = (await session.execute(select(Pick))).scalars().one()
+        assert stored.result is None
+        assert stored.profit_units is None
+
+
+async def test_sim_clv_report_on_an_empty_bucket(session_factory):
+    """No settled picks at all. Every bucket summarises to a zero count with a
+    null average rather than dividing by zero."""
+    report = await sim_clv_report(session_factory)
+
+    assert report == {
+        "agreed": {"count": 0, "avg_clv": None, "profit_units": 0.0},
+        "disagreed": {"count": 0, "avg_clv": None, "profit_units": 0.0},
+        "no_sim": {"count": 0, "avg_clv": None, "profit_units": 0.0},
+    }
