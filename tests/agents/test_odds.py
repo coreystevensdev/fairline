@@ -21,7 +21,9 @@ from fairline.state import (
 )
 
 
-def _make_game(bookmaker_keys: list[str], market_prices: list[int] | None = None) -> GameSnapshot:
+def _make_game(
+    bookmaker_keys: list[str], market_prices: list[int] | None = None
+) -> GameSnapshot:
     """Helper: build a minimal GameSnapshot with the given bookmaker keys."""
     if market_prices is None:
         market_prices = [-110, -110]
@@ -177,7 +179,9 @@ class TestOddsAgentErrorClassification:
         assert "configuration" in result["error"].lower()
 
     @pytest.mark.asyncio
-    async def test_every_failure_class_still_short_circuits_with_an_error(self, monkeypatch):
+    async def test_every_failure_class_still_short_circuits_with_an_error(
+        self, monkeypatch
+    ):
         for exc in (
             self._http_status_error(500),
             httpx.ConnectError("boom"),
@@ -185,6 +189,7 @@ class TestOddsAgentErrorClassification:
             RuntimeError("no key"),
             ValueError("unsupported sport"),
         ):
+
             async def fake_fetch_odds(client, sport, _exc=exc):
                 raise _exc
 
@@ -193,3 +198,19 @@ class TestOddsAgentErrorClassification:
             assert result["error"]
             assert result["games"] == []
             assert result["fair_lines"] == []
+
+
+def test_fair_lines_for_skips_a_game_with_no_sharp_book(caplog):
+    import logging
+
+    from fairline.agents.odds import fair_lines_for
+
+    # Retail-only boards happen for small-market events. Deriving a fair line
+    # from a retail price would hand back the vig as if it were signal.
+    with caplog.at_level(logging.WARNING, logger="fairline.agents.odds"):
+        assert fair_lines_for([_make_game(["draftkings", "fanduel"])]) == []
+
+    # _derive_fair_line refuses an unknown book on its own, so the empty list
+    # is the same either way. The warning is the only thing this guard
+    # uniquely causes, and it is what tells an operator why a game vanished.
+    assert any("no sharp-line reference" in r.message for r in caplog.records)

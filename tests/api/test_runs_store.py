@@ -75,8 +75,12 @@ async def test_claim_run_is_atomic_per_status(session_factory):
     await create_run(session_factory, "r1", "alice")
     await update_run(session_factory, "r1", "awaiting_review")
 
-    assert await claim_run(session_factory, "r1", "awaiting_review", "processing") is True
-    assert await claim_run(session_factory, "r1", "awaiting_review", "processing") is False
+    assert (
+        await claim_run(session_factory, "r1", "awaiting_review", "processing") is True
+    )
+    assert (
+        await claim_run(session_factory, "r1", "awaiting_review", "processing") is False
+    )
 
 
 async def test_claim_run_memory_fallback():
@@ -87,3 +91,22 @@ async def test_claim_run_memory_fallback():
 
     assert await claim_run(None, "r1", "awaiting_review", "processing") is True
     assert await claim_run(None, "r1", "awaiting_review", "processing") is False
+
+
+async def test_update_run_ignores_an_unknown_id_in_memory():
+    # The API records a run before the graph starts, but a resume can arrive
+    # after a restart cleared the in-process map. That must not raise.
+    await update_run(None, "never-created", "complete")
+
+    assert _memory_runs == {}
+
+
+async def test_update_run_ignores_an_unknown_id_in_the_database(session_factory):
+    from sqlalchemy import select
+
+    from fairline.db.models import Run
+
+    await update_run(session_factory, "never-created", "complete")
+
+    async with session_factory() as session:
+        assert (await session.execute(select(Run))).scalars().all() == []

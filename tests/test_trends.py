@@ -25,7 +25,13 @@ async def session_factory():
     await engine.dispose()
 
 
-def _result(i: int, home_score: int, away_score: int, spread_home: float | None = -3.5, total: float | None = 44.5) -> GameResult:
+def _result(
+    i: int,
+    home_score: int,
+    away_score: int,
+    spread_home: float | None = -3.5,
+    total: float | None = 44.5,
+) -> GameResult:
     return GameResult(
         game_id=f"g{i}",
         sport="americanfootball_nfl",
@@ -87,7 +93,9 @@ class TestComputeTeamTrends:
         assert t["ou"] == "0-0-0"
 
 
-def _snapshot(market: str, outcome: str, point: float | None, captured_at: datetime) -> LineSnapshot:
+def _snapshot(
+    market: str, outcome: str, point: float | None, captured_at: datetime
+) -> LineSnapshot:
     return LineSnapshot(
         game_id="g1",
         sport="americanfootball_nfl",
@@ -103,8 +111,14 @@ def _snapshot(market: str, outcome: str, point: float | None, captured_at: datet
 async def test_record_game_results_joins_scores_with_closing_lines(session_factory):
     async with session_factory() as session:
         # two cycles; the later one is the closing approximation
-        session.add(_snapshot("spreads", "Kansas City Chiefs", -3.0, NOW - timedelta(minutes=30)))
-        session.add(_snapshot("spreads", "Kansas City Chiefs", -3.5, NOW - timedelta(minutes=5)))
+        session.add(
+            _snapshot(
+                "spreads", "Kansas City Chiefs", -3.0, NOW - timedelta(minutes=30)
+            )
+        )
+        session.add(
+            _snapshot("spreads", "Kansas City Chiefs", -3.5, NOW - timedelta(minutes=5))
+        )
         session.add(_snapshot("totals", "Over", 44.5, NOW - timedelta(minutes=5)))
         await session.commit()
 
@@ -117,7 +131,9 @@ async def test_record_game_results_joins_scores_with_closing_lines(session_facto
         away_score=20,
         commence_time=NOW,
     )
-    written = await record_game_results([score], session_factory, sport="americanfootball_nfl")
+    written = await record_game_results(
+        [score], session_factory, sport="americanfootball_nfl"
+    )
 
     assert written == 1
     async with session_factory() as session:
@@ -152,7 +168,9 @@ async def test_record_skips_incomplete_games(session_factory):
         home_team="Kansas City Chiefs",
         away_team="Las Vegas Raiders",
     )
-    written = await record_game_results([score], session_factory, sport="americanfootball_nfl")
+    written = await record_game_results(
+        [score], session_factory, sport="americanfootball_nfl"
+    )
 
     assert written == 0
 
@@ -233,9 +251,38 @@ async def test_trends_agent_includes_schedule_context(session_factory):
         bookmakers=[],
     )
     out = await trends_agent(
-        {"sport": "americanfootball_nfl", "games": [game]}, session_factory=session_factory
+        {"sport": "americanfootball_nfl", "games": [game]},
+        session_factory=session_factory,
     )
 
     kc = out["team_trends"]["Kansas City Chiefs"]
     assert kc["rest_days"] == 8
     assert kc["b2b"] is False
+
+
+async def test_trends_agent_skips_a_team_with_no_history(session_factory):
+    from fairline.state import GameSnapshot
+    from fairline.trends import trends_agent
+
+    async with session_factory() as session:
+        for i in range(1, 4):
+            session.add(_result(i, 27, 20))
+        await session.commit()
+
+    # Denver is on the slate but has no stored results, so compute_team_trends
+    # returns n=0 for it. A zero-sample record in the prompt reads as a real
+    # one, and schedule_context on an empty history has nothing to measure.
+    game = GameSnapshot(
+        game_id="up-1",
+        sport="americanfootball_nfl",
+        home_team="Kansas City Chiefs",
+        away_team="Denver Broncos",
+        commence_time=NOW + timedelta(days=2),
+        bookmakers=[],
+    )
+    out = await trends_agent(
+        {"sport": "americanfootball_nfl", "games": [game]},
+        session_factory=session_factory,
+    )
+
+    assert list(out["team_trends"]) == ["Kansas City Chiefs"]

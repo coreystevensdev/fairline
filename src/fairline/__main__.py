@@ -575,7 +575,9 @@ def main() -> None:
         asyncio.run(_matchup(args.sport, args.markets, args.min_edge, args.max_events))
     elif args.command == "seed-demo":
         asyncio.run(_seed_demo(args.reset))
-    elif args.command == "watch":
+    # Exhaustive: dest="command" is required, so argparse rejects anything with
+    # no arm here before this chain runs. test_cli_dispatch keeps that true.
+    elif args.command == "watch":  # pragma: no branch
         asyncio.run(_watch(args.interval_seconds, args.window_hours, args.once, args.sport))
 
 
