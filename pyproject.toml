@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 87.71% across 570 tests, 15 partial branches left.
+# uses: 91.12% across 606 tests, 0 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -77,6 +77,8 @@ source = ["src/fairline"]
 #   weather.py       4 partials -> 0,  87.10% -> 100.0%
 #   injuries.py      4 partials -> 0,  90.70% -> 100.0%
 #   __main__.py      4 partials -> 0,  14.92% -> 15.96%
+#   the last fifteen, one or two per file across nine modules
+#   __main__.py again, CLI surface:  15.96% -> 41.57%
 #
 # api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
 # so it needed test surface rather than guard tests. Read endpoints took it to
@@ -96,6 +98,20 @@ source = ["src/fairline"]
 # matchup guards were only reachable with a specific async setup, and two of the
 # tests that closed them passed every mutation until they were rewritten to
 # assert something the guard uniquely causes.
+#
+# Zero partial branches repo-wide as of 2026-12-02, down from 116. Two of them
+# were closed by configuration rather than a test, and both are marked where
+# they live: exclude_also above drops the `if __name__` guard, and a
+# `# pragma: no branch` on the last arm of the CLI dispatch chain drops the
+# fall-through that argparse makes unreachable (dest="command" is required, and
+# test_cli_dispatch asserts every registered subcommand has an arm).
+#
+# One mutation survives on purpose. _lookup_schedule_context guards with
+# `schedule is None or schedule.empty or "Date" not in schedule.columns`, and
+# deleting the middle half changes nothing: an empty frame carrying a Date
+# column falls through to the `match.empty` return and gives the same answer.
+# No input separates them. Kept as a stated precondition rather than deleted to
+# win a mutation, and the test says so.
 #
 # __main__.py is the honest exception in that list. Three of its four partials
 # were real guards in the matchup subcommand and are tested now, but the fourth
@@ -133,5 +149,5 @@ precision = 2
 # pytest imports __main__ rather than running it, so the module guard's body
 # cannot execute under any test and the line otherwise reads as a real gap.
 exclude_also = ["if __name__ == .__main__.:"]
-fail_under = 87
+fail_under = 91
 show_missing = true

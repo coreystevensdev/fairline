@@ -35,7 +35,7 @@ def test_remove_vig_two_sided_market():
 def test_remove_vig_moneyline_favorite():
     # Pinnacle NFL: -170 favorite, +155 dog
     fav_raw = american_to_prob(-170)  # 62.96%
-    dog_raw = american_to_prob(155)   # 39.22%
+    dog_raw = american_to_prob(155)  # 39.22%
     fair = remove_vig([fav_raw, dog_raw])
     assert abs(sum(fair) - 1.0) < 1e-9
     assert fair[0] > fair[1]  # favorite still more likely
@@ -133,3 +133,10 @@ def test_fairline_state_has_stats_and_signal_fields():
     annotations = FairlineState.__annotations__
     assert "team_stats" in annotations
     assert "steam_signal" in annotations
+
+
+def test_remove_vig_leaves_a_degenerate_market_alone():
+    # Dividing by the total is the whole function, so a total of zero has to
+    # come back untouched rather than raising.
+    assert remove_vig([]) == []
+    assert remove_vig([0.0, 0.0]) == [0.0, 0.0]

@@ -63,7 +63,9 @@ async def test_fetch_league_positions_covers_all_teams(monkeypatch):
         return _FakeRosterRow(rows)
 
     monkeypatch.setattr("fairline.clients.nba_roster_client._get_teams", fake_get_teams)
-    monkeypatch.setattr("fairline.clients.nba_roster_client._call_team_roster", fake_roster_call)
+    monkeypatch.setattr(
+        "fairline.clients.nba_roster_client._call_team_roster", fake_roster_call
+    )
 
     positions = await fetch_league_positions("2024-25")
 
@@ -91,9 +93,37 @@ async def test_fetch_league_positions_skips_team_that_fails_all_retries(monkeypa
         return _FakeRosterRow([{"PLAYER": "Nikola Jokic", "POSITION": "Center"}])
 
     monkeypatch.setattr("fairline.clients.nba_roster_client._get_teams", fake_get_teams)
-    monkeypatch.setattr("fairline.clients.nba_roster_client._call_team_roster", fake_roster_call)
-    monkeypatch.setattr("fairline.clients.nba_roster_client.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        "fairline.clients.nba_roster_client._call_team_roster", fake_roster_call
+    )
+    monkeypatch.setattr(
+        "fairline.clients.nba_roster_client.time.sleep", lambda seconds: None
+    )
 
     positions = await fetch_league_positions("2024-25", max_retries=2)
 
     assert positions == {"Nikola Jokic": "Center"}
+
+
+def test_fetch_sync_drops_rows_whose_position_does_not_bucket(monkeypatch):
+    import pandas as pd
+
+    from fairline.clients import nba_roster_client as mod
+
+    monkeypatch.setattr(mod, "_get_teams", lambda: [{"id": 1610612747}])
+
+    def fake_roster(team_id, season, proxy, timeout):
+        return pd.DataFrame(
+            [
+                {"PLAYER": "LeBron James", "POSITION": "Forward"},
+                {"PLAYER": "Mystery Role", "POSITION": "Two-Way"},
+                {"PLAYER": "Blank", "POSITION": ""},
+            ]
+        )
+
+    monkeypatch.setattr(mod, "_call_team_roster", fake_roster)
+
+    # An unrecognised position must not land in the map under a falsy value,
+    # because the position lookup is keyed by player and a None there reads as
+    # "player not on a roster".
+    assert mod._fetch_sync("2025-26", None, 1.0, 1) == {"LeBron James": "Forward"}
