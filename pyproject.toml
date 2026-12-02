@@ -56,7 +56,12 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 79.72% across 407 tests, 904 branches of which 116 are partial.
+# uses: 80.12% across 417 tests, 904 branches of which 108 are partial.
+#
+# Was 79.72% with 116 partials. clv.py went from 8 partial conditionals to 0 and
+# 90.64% to 99.01%: every one was the refusal side of a guard, so the paths
+# deciding whether a pick is scored, skipped or counted as missed were all
+# untested.
 #
 # That is lower than the 81.73% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
@@ -74,5 +79,5 @@ source = ["src/fairline"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
-fail_under = 78
+fail_under = 79
 show_missing = true
