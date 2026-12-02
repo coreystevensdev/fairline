@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 87.17% across 558 tests, 27 partial branches left.
+# uses: 87.71% across 570 tests, 15 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -74,6 +74,9 @@ source = ["src/fairline"]
 #   api/routes.py    6 partials -> 0,  52.70% -> 100.0%
 #   props.py         5 partials -> 0,  93.06% -> 100.0%
 #   sim.py           5 partials -> 0,  94.36% -> 97.74%
+#   weather.py       4 partials -> 0,  87.10% -> 100.0%
+#   injuries.py      4 partials -> 0,  90.70% -> 100.0%
+#   __main__.py      4 partials -> 0,  14.92% -> 15.96%
 #
 # api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
 # so it needed test surface rather than guard tests. Read endpoints took it to
@@ -93,6 +96,14 @@ source = ["src/fairline"]
 # matchup guards were only reachable with a specific async setup, and two of the
 # tests that closed them passed every mutation until they were rewritten to
 # assert something the guard uniquely causes.
+#
+# __main__.py is the honest exception in that list. Three of its four partials
+# were real guards in the matchup subcommand and are tested now, but the fourth
+# was `if __name__ == "__main__":`, which pytest can never execute because it
+# imports the module. coverage.py does not exclude that by default, so the
+# exclude_also above removes it rather than pretending a test covers it. The
+# file is still under 16%: it is a CLI with almost no test surface, and closing
+# its partials did not change that.
 #
 # props.py and sim.py, 2026-12-02: ten partials, and two were worth more than
 # the coverage. rest_lambda_adjustment had no test at all, so the NHL
@@ -118,5 +129,9 @@ source = ["src/fairline"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
+
+# pytest imports __main__ rather than running it, so the module guard's body
+# cannot execute under any test and the line otherwise reads as a real gap.
+exclude_also = ["if __name__ == .__main__.:"]
 fail_under = 87
 show_missing = true

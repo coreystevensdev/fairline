@@ -9,6 +9,8 @@ import pytest
 import respx
 
 from fairline.injuries import (
+    INJURY_URLS,
+    _POSITION_VALUE,
     injury_agent,
     injury_margin_adjustment,
     parse_espn_injuries,
@@ -23,11 +25,17 @@ _ESPN_PAYLOAD = {
             "displayName": "Kansas City Chiefs",
             "injuries": [
                 {
-                    "athlete": {"displayName": "Patrick Mahomes", "position": {"abbreviation": "QB"}},
+                    "athlete": {
+                        "displayName": "Patrick Mahomes",
+                        "position": {"abbreviation": "QB"},
+                    },
                     "status": "Out",
                 },
                 {
-                    "athlete": {"displayName": "Some Receiver", "position": {"abbreviation": "WR"}},
+                    "athlete": {
+                        "displayName": "Some Receiver",
+                        "position": {"abbreviation": "WR"},
+                    },
                     "status": "Questionable",
                 },
             ],
@@ -76,6 +84,31 @@ class TestInjuryAdjustment:
         assert adj == 0.0
         assert notes == []
 
+    def test_a_status_outside_both_sets_contributes_nothing(self):
+        adj, notes = injury_margin_adjustment(
+            "americanfootball_nfl",
+            [
+                {"player": "Starter", "position": "QB", "status": "Out"},
+                {"player": "Cleared", "position": "QB", "status": "Active"},
+            ],
+        )
+        # Counting the cleared quarterback too would reach the 8.0 cap and
+        # report a healthy team as missing more than one.
+        assert adj == pytest.approx(-5.5)
+        assert notes == ["Starter (QB) Out"]
+
+    def test_a_sport_with_no_position_table_gets_nothing(self):
+        # injury_agent only runs for sports in INJURY_URLS, which has the same
+        # keys, so nothing currently reaches this. It holds for direct callers.
+        assert injury_margin_adjustment(
+            "baseball_mlb", [{"player": "X", "position": "P", "status": "Out"}]
+        ) == (0.0, [])
+
+    def test_the_two_sport_tables_stay_in_step(self):
+        # A sport added to one and not the other is the dangerous case: the
+        # feed would be fetched and every absence silently valued at zero.
+        assert set(INJURY_URLS) == set(_POSITION_VALUE)
+
 
 @pytest.mark.asyncio
 @respx.mock
@@ -92,7 +125,9 @@ async def test_injury_agent_attaches_adjustments_for_slate_teams():
         bookmakers=[],
     )
     async with httpx.AsyncClient() as client:
-        out = await injury_agent({"sport": "americanfootball_nfl", "games": [game]}, client=client)
+        out = await injury_agent(
+            {"sport": "americanfootball_nfl", "games": [game]}, client=client
+        )
 
     kc = out["team_injuries"]["Kansas City Chiefs"]
     assert kc["adjustment"] == pytest.approx(-5.75)  # QB out plus half a WR
@@ -115,5 +150,58 @@ async def test_injury_agent_survives_feed_failure():
         bookmakers=[],
     )
     async with httpx.AsyncClient() as client:
-        out = await injury_agent({"sport": "americanfootball_nfl", "games": [game]}, client=client)
+        out = await injury_agent(
+            {"sport": "americanfootball_nfl", "games": [game]}, client=client
+        )
     assert out == {"team_injuries": {}}
+
+
+def test_a_team_block_with_no_name_is_dropped():
+    parsed = parse_espn_injuries(
+        {
+            "injuries": [
+                {
+                    "injuries": [
+                        {"athlete": {"displayName": "Nameless"}, "status": "Out"}
+                    ]
+                },
+                {
+                    "displayName": "Kansas City Chiefs",
+                    "injuries": [
+                        {"athlete": {"displayName": "Patrick Mahomes"}, "status": "Out"}
+                    ],
+                },
+            ]
+        }
+    )
+
+    # Without the skip the feed's unnamed block lands under a None key, which
+    # no slate team will ever match.
+    assert list(parsed) == ["Kansas City Chiefs"]
+
+
+def test_an_entry_needs_both_a_player_and_a_status():
+    parsed = parse_espn_injuries(
+        {
+            "injuries": [
+                {
+                    "displayName": "Kansas City Chiefs",
+                    "injuries": [
+                        {"athlete": {"displayName": "No Status"}},
+                        {"status": "Out"},
+                        {
+                            "athlete": {
+                                "displayName": "Travis Kelce",
+                                "position": {"abbreviation": "TE"},
+                            },
+                            "status": "Out",
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+
+    # One entry is missing its status and one its athlete, so a guard checking
+    # only one side would admit a player with no status or a status with no name.
+    assert [e["player"] for e in parsed["Kansas City Chiefs"]] == ["Travis Kelce"]
