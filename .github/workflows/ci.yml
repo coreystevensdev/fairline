@@ -25,7 +25,7 @@ jobs:
       # setup-uv reading pyproject rather than `pip install uv`, which took
       # whatever was latest that morning. The floor lives in [tool.uv]
       # required-version, so one declaration binds CI and a local checkout alike.
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.1
         with:
           version-file: pyproject.toml
           enable-cache: true
