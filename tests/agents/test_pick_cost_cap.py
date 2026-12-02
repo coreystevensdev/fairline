@@ -157,3 +157,66 @@ async def test_the_budget_is_not_crossed_by_the_call_that_finds_it(monkeypatch):
 
     assert any(e for e in errors), "the budget was never enforced"
     assert cost.generation_cap.monthly_spend <= 0.10
+
+
+class _RunawayUsage:
+    """A response far larger than the prompt implied. worst_case() is computed
+    from the prompt, so the pre-call check cannot see this coming."""
+
+    input_tokens = 3_000
+    output_tokens = 2_000_000
+
+
+class _RunawayResp:
+    class _Block:
+        type = "tool_use"
+        name = "submit_picks"
+        input = {"picks": []}
+
+    content = [_Block()]
+    usage = _RunawayUsage()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_trips_the_ceiling_after_the_fact_is_logged(monkeypatch, caplog):
+    """The gap the module's own docstring names: the cap detects that money was
+    spent, it does not prevent the spend. A 2M-token completion costs $30.01
+    against a $0.40 per-call ceiling, and the pre-call estimate of $0.06 had no
+    way to refuse it.
+
+    This guard only logs, so the return value proves nothing about it; the
+    assertion has to be on the log record.
+    """
+    import logging
+
+    monkeypatch.setattr(pick, "_call_model", lambda prompt: _RunawayResp())
+
+    with caplog.at_level(logging.WARNING, logger="fairline.agents.pick"):
+        result = await pick.pick_agent(_state())
+
+    assert result["error"] is None  # the picks still come back; the spend is the problem
+    tripped = [r for r in caplog.records if "tripped" in r.message]
+    assert tripped, "a call over the ceiling was not reported"
+    assert "absolute-ceiling" in tripped[0].getMessage()
+    assert "30.0" in tripped[0].getMessage()
+
+
+class _NoToolResp:
+    class _Block:
+        type = "text"
+        text = "I would rather explain my reasoning than call the tool."
+
+    content = [_Block()]
+    usage = _Usage()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_without_the_tool_call_returns_an_error(monkeypatch):
+    """Claude answering in prose instead of calling submit_picks is a real
+    failure mode for forced tool use, and it has to surface as an error rather
+    than an empty run that looks like "no edges today"."""
+    monkeypatch.setattr(pick, "_call_model", lambda prompt: _NoToolResp())
+
+    result = await pick.pick_agent(_state())
+
+    assert result == {"candidates": [], "error": "Claude did not call submit_picks"}

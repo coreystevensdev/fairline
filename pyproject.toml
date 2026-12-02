@@ -56,14 +56,15 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 80.95% across 436 tests, 904 branches of which 90 are partial.
+# uses: 81.96% across 462 tests, 904 branches of which 77 are partial.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
 # never been taken:
 #
-#   clv.py       8 partials -> 0,  90.64% -> 99.01%
-#   matchup.py  18 partials -> 0,  88.07% -> 98.30%
+#   clv.py            8 partials -> 0,  90.64% -> 99.01%
+#   matchup.py       18 partials -> 0,  88.07% -> 98.30%
+#   agents/pick.py   13 partials -> 0,  78.76% -> 98.23%
 #
 # Both files are at zero. Worth knowing for the next one: three of the last four
 # matchup guards were only reachable with a specific async setup, and two of the
@@ -86,5 +87,5 @@ source = ["src/fairline"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
-fail_under = 80
+fail_under = 81
 show_missing = true
