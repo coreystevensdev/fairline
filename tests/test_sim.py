@@ -54,14 +54,26 @@ class TestMarginModel:
 class TestRatings:
     def test_winner_gains_and_loser_drops(self):
         games = [
-            {"season": 2025, "home_team": "A", "away_team": "B", "home_score": 30, "away_score": 10},
+            {
+                "season": 2025,
+                "home_team": "A",
+                "away_team": "B",
+                "home_score": 30,
+                "away_score": 10,
+            },
         ]
         ratings = build_ratings(games)
         assert ratings["A"] > 0 > ratings["B"]
 
     def test_repeated_blowouts_converge_toward_the_margin(self):
         games = [
-            {"season": 2025, "home_team": "A", "away_team": "B", "home_score": 24, "away_score": 10}
+            {
+                "season": 2025,
+                "home_team": "A",
+                "away_team": "B",
+                "home_score": 24,
+                "away_score": 10,
+            }
             for _ in range(60)
         ]
         ratings = build_ratings(games)
@@ -70,12 +82,32 @@ class TestRatings:
 
     def test_season_boundary_regresses_toward_zero(self):
         one_season = build_ratings(
-            [{"season": 2024, "home_team": "A", "away_team": "B", "home_score": 30, "away_score": 10}]
+            [
+                {
+                    "season": 2024,
+                    "home_team": "A",
+                    "away_team": "B",
+                    "home_score": 30,
+                    "away_score": 10,
+                }
+            ]
         )
         crossed = build_ratings(
             [
-                {"season": 2024, "home_team": "A", "away_team": "B", "home_score": 30, "away_score": 10},
-                {"season": 2025, "home_team": "C", "away_team": "D", "home_score": 20, "away_score": 17},
+                {
+                    "season": 2024,
+                    "home_team": "A",
+                    "away_team": "B",
+                    "home_score": 30,
+                    "away_score": 10,
+                },
+                {
+                    "season": 2025,
+                    "home_team": "C",
+                    "away_team": "D",
+                    "home_score": 20,
+                    "away_score": 17,
+                },
             ]
         )
         assert abs(crossed["A"]) < abs(one_season["A"])
@@ -150,8 +182,16 @@ async def test_sim_agent_writes_h2h_and_spread_lines(session_factory):
     out = await sim_agent(state, session_factory=session_factory)
 
     lines = out["sim_lines"]
-    h2h = [sl for sl in lines if sl.market == "h2h" and sl.selection == "Kansas City Chiefs"]
-    spreads = [sl for sl in lines if sl.market == "spreads" and sl.selection.startswith("Kansas City Chiefs")]
+    h2h = [
+        sl
+        for sl in lines
+        if sl.market == "h2h" and sl.selection == "Kansas City Chiefs"
+    ]
+    spreads = [
+        sl
+        for sl in lines
+        if sl.market == "spreads" and sl.selection.startswith("Kansas City Chiefs")
+    ]
     assert len(h2h) == 1 and h2h[0].probability > 0.6
     assert len(spreads) == 1 and 0.0 < spreads[0].probability < 1.0
 
@@ -186,7 +226,11 @@ async def test_sim_agent_defers_to_caller_supplied_lines(session_factory):
         commence_time=NOW + timedelta(days=2),
         bookmakers=[],
     )
-    state = {"sport": "americanfootball_nfl", "games": [game], "sim_lines": [caller_line]}
+    state = {
+        "sport": "americanfootball_nfl",
+        "games": [game],
+        "sim_lines": [caller_line],
+    }
 
     out = await sim_agent(state, session_factory=session_factory)
 
@@ -207,8 +251,20 @@ class TestTotalsModel:
     def _games(self):
         # A: high-scoring both ways; B: low-scoring. League avg pts = (30+20+10+14) / 4 = 18.5
         return [
-            {"season": 2025, "home_team": "A", "away_team": "B", "home_score": 30, "away_score": 10},
-            {"season": 2025, "home_team": "B", "away_team": "A", "home_score": 14, "away_score": 20},
+            {
+                "season": 2025,
+                "home_team": "A",
+                "away_team": "B",
+                "home_score": 30,
+                "away_score": 10,
+            },
+            {
+                "season": 2025,
+                "home_team": "B",
+                "away_team": "A",
+                "home_score": 14,
+                "away_score": 20,
+            },
         ]
 
     def test_scoring_rates_center_on_league_average(self):
@@ -245,7 +301,13 @@ class TestTotalsModel:
         from fairline.sim import build_scoring_rates
 
         games = self._games() + [
-            {"season": 2024, "home_team": "A", "away_team": "B", "home_score": 60, "away_score": 60}
+            {
+                "season": 2024,
+                "home_team": "A",
+                "away_team": "B",
+                "home_score": 60,
+                "away_score": 60,
+            }
         ]
         rates, league_avg = build_scoring_rates(games)
         assert league_avg == pytest.approx(18.5)
@@ -445,8 +507,12 @@ async def test_sim_agent_applies_wind_to_totals(session_factory):
         session_factory=session_factory,
     )
 
-    calm_over = next(sl for sl in calm["sim_lines"] if sl.market == "totals").probability
-    windy_over = next(sl for sl in windy["sim_lines"] if sl.market == "totals").probability
+    calm_over = next(
+        sl for sl in calm["sim_lines"] if sl.market == "totals"
+    ).probability
+    windy_over = next(
+        sl for sl in windy["sim_lines"] if sl.market == "totals"
+    ).probability
     assert windy_over < calm_over
 
 
@@ -456,7 +522,9 @@ class TestRestAdjustment:
 
         # home on a b2b, away rested: home margin expectation drops
         adj = rest_margin_adjustment(
-            "basketball_nba", {"b2b": True, "rest_days": 1}, {"b2b": False, "rest_days": 3}
+            "basketball_nba",
+            {"b2b": True, "rest_days": 1},
+            {"b2b": False, "rest_days": 3},
         )
         assert adj == pytest.approx(-2.0)
 
@@ -476,6 +544,20 @@ class TestRestAdjustment:
         from fairline.sim import rest_margin_adjustment
 
         assert rest_margin_adjustment("basketball_nba", {}, {}) == 0.0
+
+    def test_sports_outside_the_rest_model_get_nothing(self):
+        from fairline.sim import rest_margin_adjustment
+
+        # MLB plays daily and NHL fatigue goes to the lambda side instead, so
+        # neither gets a margin adjustment however lopsided the rest is.
+        assert (
+            rest_margin_adjustment("baseball_mlb", {"rest_days": 1}, {"rest_days": 6})
+            == 0.0
+        )
+        assert (
+            rest_margin_adjustment("icehockey_nhl", {"rest_days": 1}, {"rest_days": 6})
+            == 0.0
+        )
 
 
 async def test_sim_agent_reads_rest_from_team_trends(session_factory):
@@ -505,12 +587,19 @@ async def test_sim_agent_reads_rest_from_team_trends(session_factory):
     base = {"sport": "basketball_nba", "games": [game], "sim_lines": []}
     neutral = await sim_agent(dict(base), session_factory=session_factory)
     home_b2b = await sim_agent(
-        {**base, "team_trends": {"Boston Celtics": {"b2b": True, "rest_days": 1},
-                                 "Washington Wizards": {"b2b": False, "rest_days": 3}}},
+        {
+            **base,
+            "team_trends": {
+                "Boston Celtics": {"b2b": True, "rest_days": 1},
+                "Washington Wizards": {"b2b": False, "rest_days": 3},
+            },
+        },
         session_factory=session_factory,
     )
 
-    p_neutral = next(sl for sl in neutral["sim_lines"] if sl.market == "h2h").probability
+    p_neutral = next(
+        sl for sl in neutral["sim_lines"] if sl.market == "h2h"
+    ).probability
     p_b2b = next(sl for sl in home_b2b["sim_lines"] if sl.market == "h2h").probability
     assert p_b2b < p_neutral
 
@@ -542,10 +631,110 @@ async def test_sim_agent_applies_injury_adjustment(session_factory):
     base = {"sport": "americanfootball_nfl", "games": [game], "sim_lines": []}
     healthy = await sim_agent(dict(base), session_factory=session_factory)
     qb_out = await sim_agent(
-        {**base, "team_injuries": {"Kansas City Chiefs": {"adjustment": -5.5, "notes": ["QB Out"]}}},
+        {
+            **base,
+            "team_injuries": {
+                "Kansas City Chiefs": {"adjustment": -5.5, "notes": ["QB Out"]}
+            },
+        },
         session_factory=session_factory,
     )
 
-    p_healthy = next(sl for sl in healthy["sim_lines"] if sl.market == "h2h").probability
+    p_healthy = next(
+        sl for sl in healthy["sim_lines"] if sl.market == "h2h"
+    ).probability
     p_qb_out = next(sl for sl in qb_out["sim_lines"] if sl.market == "h2h").probability
     assert p_qb_out < p_healthy - 0.1
+
+
+class TestRestLambdaAdjustment:
+    def test_hockey_back_to_back_slows_the_scoring_rate(self):
+        from fairline.sim import rest_lambda_adjustment
+
+        # rest_margin_adjustment deliberately sends NHL fatigue here rather than
+        # to the margin, which makes this the only place it is applied at all.
+        assert rest_lambda_adjustment("icehockey_nhl", {"b2b": True}) == pytest.approx(
+            -0.25
+        )
+
+    def test_it_needs_both_the_sport_and_the_back_to_back(self):
+        from fairline.sim import rest_lambda_adjustment
+
+        assert rest_lambda_adjustment("icehockey_nhl", {"b2b": False}) == 0.0
+        assert rest_lambda_adjustment("icehockey_nhl", {}) == 0.0
+        assert rest_lambda_adjustment("basketball_nba", {"b2b": True}) == 0.0
+
+
+def test_build_scoring_rates_on_an_empty_slate():
+    from fairline.sim import build_scoring_rates
+
+    # Only reachable with no games at all: any non-empty list has at least one
+    # game matching its own max season, so season_games cannot come back empty.
+    # Without the guard the league average divides by zero.
+    assert build_scoring_rates([]) == ({}, 0.0)
+
+
+def test_parse_nflverse_games_drops_rows_with_an_unmapped_team():
+    header = (
+        "game_id,season,week,gameday,home_team,away_team,"
+        "home_score,away_score,spread_line,total_line\n"
+    )
+    csv_text = (
+        header
+        + "2025_10_XXX_KC,2025,10,2025-11-09,KC,XXX,27,20,3.5,44.5\n"
+        + "2025_10_LV_YYY,2025,10,2025-11-09,YYY,LV,24,21,1.5,43.0\n"
+        + "2025_10_LV_KC,2025,10,2025-11-09,KC,LV,27,20,3.5,44.5\n"
+    )
+
+    sim_games, results = parse_nflverse_games(csv_text)
+
+    # One row has an unmapped away code and one an unmapped home code, so a
+    # guard checking only one side would let a half-named game through.
+    assert [g["away_team"] for g in sim_games] == ["Las Vegas Raiders"]
+    assert [r.game_id for r in results] == ["2025_10_LV_KC"]
+
+
+async def test_sim_agent_with_an_empty_results_table_adds_nothing(session_factory):
+    caller_line = SimLine(
+        home_team="Kansas City Chiefs",
+        away_team="Denver Broncos",
+        market="h2h",
+        selection="Kansas City Chiefs",
+        probability=0.72,
+    )
+    # The book has to carry a market the caller left open, or the model would
+    # have nothing to fill even if it ran and the guard would be invisible.
+    game = GameSnapshot(
+        game_id="up-1",
+        sport="americanfootball_nfl",
+        home_team="Kansas City Chiefs",
+        away_team="Denver Broncos",
+        commence_time=NOW + timedelta(days=2),
+        bookmakers=[
+            BookmakerOdds(
+                key="pinnacle",
+                title="Pinnacle",
+                markets=[
+                    MarketOdds(
+                        key="spreads",
+                        outcomes=[
+                            Outcome(name="Kansas City Chiefs", price=-110, point=-7.5),
+                            Outcome(name="Denver Broncos", price=-110, point=7.5),
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+    state = {
+        "sport": "americanfootball_nfl",
+        "games": [game],
+        "sim_lines": [caller_line],
+    }
+
+    # A real slate against a database nothing has been ingested into yet.
+    # Ratings built from no history put every team at zero, which is a coin
+    # flip wearing a model number, so the agent has to decline instead.
+    out = await sim_agent(state, session_factory=session_factory)
+
+    assert out == {"sim_lines": [caller_line]}
