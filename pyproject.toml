@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 83.66% across 504 tests, 43 partial branches left.
+# uses: 85.00% across 525 tests, 44 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -70,6 +70,12 @@ source = ["src/fairline"]
 #   nhl_matchup.py    6 partials -> 0,  90.10% -> 100.0%
 #   clients/odds_api  8 partials -> 0,  83.65% -> 94.34%
 #   steam.py          8 partials -> 0,  88.21% -> 100.0%
+#
+# api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
+# so it needed test surface rather than guard tests. 52.7% to 73.3%, 111
+# uncovered lines to 60, and partials went 6 to 7 because reaching new code
+# exposes half-taken branches that were previously wholly unexecuted. What is
+# left there is the graph-running path, which needs LangGraph mocked.
 #
 # Both files are at zero. Worth knowing for the next one: three of the last four
 # matchup guards were only reachable with a specific async setup, and two of the
@@ -92,5 +98,5 @@ source = ["src/fairline"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
-fail_under = 83
+fail_under = 84
 show_missing = true
