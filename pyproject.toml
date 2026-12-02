@@ -49,20 +49,30 @@ asyncio_mode = "auto"
 markers = ["integration: requires live API keys"]
 
 [tool.coverage.run]
+# Branch coverage is off by default in coverage.py, so fail_under was gating
+# statements alone and partial conditionals counted as fully covered.
+branch = true
 source = ["src/fairline"]
 
 [tool.coverage.report]
-# Ratchet, not target. Measured 2026-12-01 with the same invocation CI uses:
-# 81.73% of statements across 407 tests. The floor is a point under that
-# actual rather than under the rounded display, so a real drop fails and
-# normal movement does not.
+# Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
+# uses: 79.72% across 407 tests, 904 branches of which 116 are partial.
 #
-# fail_under lives here rather than as a CI flag so a local pytest --cov
-# enforces the same number.
+# That is lower than the 81.73% this reported before branch = true, and the
+# coverage did not move. Statements alone scored a half-taken conditional as
+# covered; the combined figure does not. So the floor came down with it, which is
+# the honest direction when the measurement gets stricter rather than the code
+# getting worse.
+#
+# fail_under lives here rather than as a CI flag so a local pytest --cov enforces
+# the same number. Deterministic across runs, unlike tellsight's web package, so
+# the margin under the measurement is real margin.
+#
 # precision 2 is load-bearing, not cosmetic. coverage.py compares fail_under
-# against the total rounded to `precision` places, so at the default 0 a floor
-# of N only fires below N minus 0.5: a measured 93.68% printed "FAIL ... not reached"
-# and still exited 0. Two places makes the comparison mean what the number says.
+# against the total rounded to `precision` places, so at the default 0 a floor of
+# N only fires below N minus 0.5: a measured 93.68% against 94 printed
+# "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
+# what the number says.
 precision = 2
-fail_under = 80
+fail_under = 78
 show_missing = true
