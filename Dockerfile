@@ -3,7 +3,10 @@
 FROM python:3.12-slim AS builder
 
 # Pinned rather than :latest so the image is reproducible.
-COPY --from=ghcr.io/astral-sh/uv:0.8.9 /uv /usr/local/bin/uv
+# 0.13.12 and not 0.8.9: that version sat in seven advisories, the worst being
+# uv's bundled CA store trusting an emSign root whose intermediate keys are
+# compromised (GHSA-hq85-5cpj-mr62). Clearing all seven needs above 0.13.9.
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /usr/local/bin/uv
 
 WORKDIR /app
 
