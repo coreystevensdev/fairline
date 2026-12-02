@@ -1113,3 +1113,203 @@ def test_combine_splits_falls_back_to_the_market_when_no_split_has_attempts():
     splits = {"last_5": (0, 0), "season": (0, 0), "vs_opponent": (0, 0)}
 
     assert combine_splits(splits, base_rate=0.5, market_fair=0.53) == 0.53
+
+
+# The last four partials in matchup.py, all inside create_matchup_candidates.
+# Each is an early exit the happy-path tests never reach, and each one is the
+# difference between queueing a candidate and queueing nothing.
+
+
+def _prop_outcome(side, price, player, point=275.5):
+    from fairline.state import Outcome
+
+    return Outcome(name=side, price=price, point=point, description=player)
+
+
+def _prop_snapshot(bookmakers):
+    from fairline.state import GameSnapshot
+
+    return GameSnapshot(
+        game_id="evt-guard",
+        sport="americanfootball_nfl",
+        home_team="Kansas City Chiefs",
+        away_team="Las Vegas Raiders",
+        commence_time=NOW,
+        bookmakers=bookmakers,
+    )
+
+
+async def test_create_matchup_candidates_returns_zero_without_opening_a_session(
+    session_factory,
+):
+    """No sharp book means no fair number to compare retail against, so there is
+    nothing to have an edge over.
+
+    Asserting on the return value alone does not test this guard: without it the
+    loop finds nothing and still returns 0. What the guard actually buys is not
+    opening a session, so that is what is asserted.
+    """
+    from fairline.matchup import create_matchup_candidates
+    from fairline.state import BookmakerOdds, MarketOdds
+
+    opened = 0
+
+    def _counting_factory():
+        nonlocal opened
+        opened += 1
+        return session_factory()
+
+    snapshot = _prop_snapshot(
+        [
+            BookmakerOdds(
+                key="draftkings",
+                title="DK",
+                markets=[
+                    MarketOdds(
+                        key="player_pass_yds",
+                        outcomes=[
+                            _prop_outcome("Over", 100, "Patrick Mahomes"),
+                            _prop_outcome("Under", -120, "Patrick Mahomes"),
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+
+    assert await create_matchup_candidates(_counting_factory, snapshot) == 0
+    assert opened == 0, "bailed out but still opened a database session"
+
+
+async def test_create_matchup_candidates_skips_a_retail_point_the_sharp_book_does_not_price(
+    session_factory,
+):
+    """Retail hanging 250.5 while the sharp book prices 275.5 is not an edge, it
+    is a different bet. fair_by_key is keyed on the point, so the lookup misses.
+
+    The player is also priced at 275.5 so that players_needed includes him and
+    his history loads. Without that the next guard (no box scores) catches the
+    250.5 pair first and this one is untestable: two guards in sequence, and the
+    second masks the removal of the first.
+    """
+    from fairline.db.models import SteamCandidate
+    from fairline.matchup import create_matchup_candidates
+    from fairline.state import BookmakerOdds, MarketOdds
+
+    async with session_factory() as session:
+        for w in range(1, 11):
+            session.add(_pg(w, 300.0))
+        await session.commit()
+
+    snapshot = _prop_snapshot(
+        [
+            BookmakerOdds(key="pinnacle", title="P", markets=[
+                MarketOdds(key="player_pass_yds", outcomes=[
+                    _prop_outcome("Over", -110, "Patrick Mahomes", point=275.5),
+                    _prop_outcome("Under", -110, "Patrick Mahomes", point=275.5),
+                ])
+            ]),
+            BookmakerOdds(key="draftkings", title="DK", markets=[
+                MarketOdds(key="player_pass_yds", outcomes=[
+                    _prop_outcome("Over", 100, "Patrick Mahomes", point=275.5),
+                    _prop_outcome("Under", -120, "Patrick Mahomes", point=275.5),
+                    _prop_outcome("Over", 100, "Patrick Mahomes", point=250.5),
+                    _prop_outcome("Under", -120, "Patrick Mahomes", point=250.5),
+                ])
+            ]),
+        ]
+    )
+
+    await create_matchup_candidates(session_factory, snapshot)
+
+    async with session_factory() as session:
+        rows = (await session.execute(select(SteamCandidate))).scalars().all()
+    # whatever happens with the priced point, the unpriced one must not queue
+    assert not [r for r in rows if "250.5" in r.selection]
+
+
+async def test_create_matchup_candidates_skips_a_player_with_no_box_scores(
+    session_factory,
+):
+    """Both books price the same prop, so the lookup hits, but there is no
+    history to build splits from. Skipped rather than queued off a (0, 0)."""
+    from fairline.matchup import create_matchup_candidates
+    from fairline.state import BookmakerOdds, MarketOdds
+
+    snapshot = _prop_snapshot(
+        [
+            BookmakerOdds(key="pinnacle", title="P", markets=[
+                MarketOdds(key="player_pass_yds", outcomes=[
+                    _prop_outcome("Over", -110, "Nobody Onrecord"),
+                    _prop_outcome("Under", -110, "Nobody Onrecord"),
+                ])
+            ]),
+            BookmakerOdds(key="draftkings", title="DK", markets=[
+                MarketOdds(key="player_pass_yds", outcomes=[
+                    _prop_outcome("Over", 100, "Nobody Onrecord"),
+                    _prop_outcome("Under", -120, "Nobody Onrecord"),
+                ])
+            ]),
+        ]
+    )
+
+    assert await create_matchup_candidates(session_factory, snapshot) == 0
+
+
+async def test_create_matchup_candidates_skips_the_history_query_when_nothing_matches():
+    """Sharp prices 275.5, retail only hangs 250.5, so no pair is both priced
+    and a known prop market and players_needed comes out empty.
+
+    Like the no-sharp-price guard, this one changes no return value: an empty
+    IN () clause is valid SQL that returns nothing. What it avoids is the query,
+    so the test counts PlayerGame selects rather than asserting on the result.
+    """
+    from sqlalchemy import event
+
+    from fairline.matchup import create_matchup_candidates
+    from fairline.state import BookmakerOdds, MarketOdds
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async with factory() as session:
+        for w in range(1, 11):
+            session.add(_pg(w, 300.0))
+        await session.commit()
+
+    history_queries = 0
+
+    def _count(conn, cursor, statement, *args, **kwargs):
+        nonlocal history_queries
+        # _team_home_surface reads player_games before the guard, so count only
+        # the batched lookup, which is the one keyed on a player list.
+        low = statement.lower()
+        if "player_games" in low and "select" in low and "player" in low and " in (" in low:
+            history_queries += 1
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _count)
+    try:
+        snapshot = _prop_snapshot(
+            [
+                BookmakerOdds(key="pinnacle", title="P", markets=[
+                    MarketOdds(key="player_pass_yds", outcomes=[
+                        _prop_outcome("Over", -110, "Patrick Mahomes", point=275.5),
+                        _prop_outcome("Under", -110, "Patrick Mahomes", point=275.5),
+                    ])
+                ]),
+                BookmakerOdds(key="draftkings", title="DK", markets=[
+                    MarketOdds(key="player_pass_yds", outcomes=[
+                        _prop_outcome("Over", 100, "Patrick Mahomes", point=250.5),
+                        _prop_outcome("Under", -120, "Patrick Mahomes", point=250.5),
+                    ])
+                ]),
+            ]
+        )
+        assert await create_matchup_candidates(factory, snapshot) == 0
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _count)
+        await engine.dispose()
+
+    assert history_queries == 0, "queried player history with nothing to look up"
