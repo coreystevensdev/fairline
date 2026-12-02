@@ -62,3 +62,32 @@ async def test_reissue_rotates_key(session_factory):
         await authenticate(f"Bearer {old_key}", session_factory)
     principal = await authenticate(f"Bearer {new_key}", session_factory)
     assert principal.user_id == user_id
+
+
+async def test_require_user_resolves_through_the_session_factory(monkeypatch, session_factory):
+    from fairline.api.auth import require_user
+
+    user_id, key = await issue_api_key("alice@example.com", session_factory)
+    monkeypatch.setattr("fairline.db.session.get_session_factory", lambda: session_factory)
+
+    # require_user is the FastAPI dependency wrapper round authenticate: it
+    # exists only to find the factory, and nothing was calling it.
+    principal = await require_user(authorization=f"Bearer {key}")
+
+    assert principal.user_id == user_id
+
+
+async def test_require_user_without_a_database_still_authenticates_the_demo(monkeypatch):
+    from fairline.api.auth import require_user
+
+    def no_engine():
+        raise RuntimeError("DATABASE_URL is not set")
+
+    monkeypatch.setattr("fairline.db.session.get_session_factory", no_engine)
+
+    # A deployment with no database still serves the recorded demo, so the
+    # dependency has to degrade to factory=None rather than 500 on every
+    # request that carries a header.
+    principal = await require_user(authorization=None)
+
+    assert principal is not None

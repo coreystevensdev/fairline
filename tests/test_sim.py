@@ -738,3 +738,82 @@ async def test_sim_agent_with_an_empty_results_table_adds_nothing(session_factor
     out = await sim_agent(state, session_factory=session_factory)
 
     assert out == {"sim_lines": [caller_line]}
+
+
+def test_nflverse_rows_with_unusable_numbers_still_import():
+    header = (
+        "game_id,season,week,gameday,home_team,away_team,"
+        "home_score,away_score,spread_line,total_line\n"
+    )
+    csv_text = (
+        header
+        # no gameday, and a spread that is not a number
+        + "2025_10_LV_KC,2025,10,,KC,LV,27,20,TBD,44.5\n"
+    )
+
+    sim_games, results = parse_nflverse_games(csv_text)
+
+    # The scores are what the model trains on. Losing a played game because
+    # the closing line was posted as text, or because gameday was blank,
+    # throws away the part that was fine.
+    assert len(sim_games) == 1
+    assert results[0].closing_spread_home is None
+    assert results[0].commence_time is None
+    assert results[0].closing_total == 44.5
+
+
+async def test_sim_agent_prices_a_poisson_spread_and_total(session_factory):
+    async with session_factory() as session:
+        for i in range(1, 9):
+            session.add(
+                GameResult(
+                    game_id=f"n{i}",
+                    sport="icehockey_nhl",
+                    home_team="Edmonton Oilers",
+                    away_team="Calgary Flames",
+                    commence_time=NOW - timedelta(days=3 * i),
+                    home_score=4,
+                    away_score=2,
+                )
+            )
+        await session.commit()
+
+    game = GameSnapshot(
+        game_id="up-1",
+        sport="icehockey_nhl",
+        home_team="Edmonton Oilers",
+        away_team="Calgary Flames",
+        commence_time=NOW + timedelta(days=1),
+        bookmakers=[
+            BookmakerOdds(
+                key="pinnacle",
+                title="Pinnacle",
+                markets=[
+                    MarketOdds(
+                        key="spreads",
+                        outcomes=[
+                            Outcome(name="Edmonton Oilers", price=-110, point=-1.5),
+                            Outcome(name="Calgary Flames", price=-110, point=1.5),
+                        ],
+                    ),
+                    MarketOdds(
+                        key="totals",
+                        outcomes=[
+                            Outcome(name="Over", price=-110, point=6.5),
+                            Outcome(name="Under", price=-110, point=6.5),
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+    state = {"sport": "icehockey_nhl", "games": [game], "sim_lines": []}
+
+    out = await sim_agent(state, session_factory=session_factory)
+
+    # Hockey goes through the Poisson family, where the puck line and the
+    # total are priced off the two lambdas rather than a normal margin. Only
+    # the h2h side of that family had ever been exercised.
+    markets = {sl.market for sl in out["sim_lines"]}
+    assert {"spreads", "totals"} <= markets
+    assert all(0.0 < sl.probability < 1.0 for sl in out["sim_lines"])

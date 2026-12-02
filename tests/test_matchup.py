@@ -1313,3 +1313,45 @@ async def test_create_matchup_candidates_skips_the_history_query_when_nothing_ma
         await engine.dispose()
 
     assert history_queries == 0, "queried player history with nothing to look up"
+
+
+def test_a_sunday_game_with_an_unreadable_kickoff_is_not_primetime():
+    from fairline.matchup import build_game_context
+
+    header = (
+        "game_id,season,week,gameday,weekday,gametime,home_team,away_team,"
+        "home_score,away_score,spread_line,total_line\n"
+    )
+    csv_text = (
+        header
+        + "2025_10_LV_KC,2025,10,2025-11-09,Sunday,,KC,LV,27,20,3.5,44.5\n"
+        + "2025_11_DEN_KC,2025,11,2025-11-16,Sunday,20:20,KC,DEN,24,21,2.5,41.0\n"
+    )
+
+    context = build_game_context(csv_text)
+
+    # A blank gametime is normal in the feed for a game not yet scheduled.
+    # Guessing primetime from a missing time would label a 1pm kickoff as a
+    # night game, which is a real input to the prop model.
+    assert context[("KC", 2025, 10)]["is_primetime"] is False
+    assert context[("KC", 2025, 11)]["is_primetime"] is True
+
+
+def test_a_player_row_with_an_unreadable_week_is_skipped():
+    from fairline.matchup import parse_player_stats
+
+    header = (
+        "player_display_name,position,team,opponent_team,season,week,passing_yards\n"
+    )
+    csv_text = (
+        header
+        + "Patrick Mahomes,QB,KC,LV,2025,wk10,312\n"
+        + "Patrick Mahomes,QB,KC,LV,2025,11,287\n"
+    )
+
+    rows = parse_player_stats(csv_text, {}, {})
+
+    # season and week are the join key into the game context, so a row that
+    # cannot produce them has nothing to attach and would land with a blank
+    # context that reads as a real one.
+    assert [r.week for r in rows] == [11]
