@@ -506,3 +506,20 @@ async def test_sim_clv_report_on_an_empty_bucket(session_factory):
         "disagreed": {"count": 0, "avg_clv": None, "profit_units": 0.0},
         "no_sim": {"count": 0, "avg_clv": None, "profit_units": 0.0},
     }
+
+
+def test_a_totals_selection_with_a_non_numeric_point_is_ungradeable():
+    from fairline.clv import grade_pick
+    from fairline.state import GameScore
+
+    score = GameScore(
+        game_id="g1", sport="americanfootball_nfl",
+        home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
+        commence_time=None, completed=True, home_score=27, away_score=20,
+    )
+
+    # "Over TBD" reaches here from a book that posted a market before setting
+    # the number. float() would raise inside the grading pass and take every
+    # other pick in the batch with it.
+    assert grade_pick("totals", "Over TBD", -110, score) is None
+    assert grade_pick("totals", "Over 44.5", -110, score) is not None

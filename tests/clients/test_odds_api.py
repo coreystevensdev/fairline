@@ -449,3 +449,114 @@ async def test_fetch_scores_drops_a_score_the_parser_refuses():
 
     assert [s.game_id for s in scores] == ["ok"]
     assert (scores[0].home_score, scores[0].away_score) == (27, 20)
+
+
+def test_a_game_with_an_unparseable_kickoff_is_skipped(caplog):
+    import logging
+
+    from fairline.clients.odds_api import _parse_game
+
+    base = {
+        "id": "evt-1",
+        "sport_key": "americanfootball_nfl",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "bookmakers": [],
+    }
+
+    with caplog.at_level(logging.WARNING, logger="fairline.clients.odds_api"):
+        # A string the parser rejects, and a non-string, which raises a
+        # different exception on .rstrip. Both have to be the same skip.
+        assert _parse_game({**base, "commence_time": "not-a-timestamp"}) is None
+        assert _parse_game({**base, "commence_time": 1731196800}) is None
+
+    # Dropping one malformed game is right; a ValueError out of the parser
+    # would take the whole slate with it.
+    assert sum("bad commence_time" in r.message for r in caplog.records) == 2
+
+
+def test_an_outcome_with_an_unusable_price_is_dropped_without_the_market(caplog):
+    import logging
+
+    from fairline.clients.odds_api import _parse_game
+
+    raw = {
+        "id": "evt-1",
+        "sport_key": "americanfootball_nfl",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "commence_time": "2026-01-15T20:00:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "title": "Pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Kansas City Chiefs", "price": "even"},
+                            {"name": "Las Vegas Raiders", "price": -110},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    with caplog.at_level(logging.WARNING, logger="fairline.clients.odds_api"):
+        game = _parse_game(raw)
+
+    # The good side of the market survives. Devig needs both sides, so the
+    # pair is refused downstream rather than here, but losing the whole book
+    # over one bad price would also lose every other market it posted.
+    outcomes = game.bookmakers[0].markets[0].outcomes
+    assert [o.name for o in outcomes] == ["Las Vegas Raiders"]
+    assert any("bad price/point" in r.message for r in caplog.records)
+
+
+def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores():
+    from fairline.clients.odds_api import _parse_score
+
+    raw = {
+        "id": "evt-1",
+        "sport_key": "americanfootball_nfl",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "commence_time": "whenever",
+        "completed": True,
+        "scores": [
+            {"name": "Kansas City Chiefs", "score": "27"},
+            {"name": "Las Vegas Raiders", "score": "20"},
+        ],
+    }
+
+    score = _parse_score(raw)
+
+    # Grading needs the scores, not the kickoff, so an unreadable timestamp
+    # must not discard a completed result.
+    assert score.commence_time is None
+    assert (score.home_score, score.away_score) == (27, 20)
+
+
+def test_a_non_numeric_score_entry_is_ignored():
+    from fairline.clients.odds_api import _parse_score
+
+    raw = {
+        "id": "evt-1",
+        "sport_key": "americanfootball_nfl",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "commence_time": "2026-01-15T20:00:00Z",
+        "completed": False,
+        "scores": [
+            {"name": "Kansas City Chiefs", "score": None},
+            {"name": "Las Vegas Raiders", "score": "20"},
+        ],
+    }
+
+    score = _parse_score(raw)
+
+    # A game in progress can carry a null score for one side. int(None) would
+    # end the whole grading pass.
+    assert score.home_score is None
+    assert score.away_score == 20

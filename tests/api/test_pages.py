@@ -145,3 +145,26 @@ def test_record_page_shows_only_the_public_operator(serving_demo_rows, seeded_db
 
     body = serving_demo_rows.get("/record").text
     assert "OTHER USER SELECTION" not in body, "another user's pick is readable on a public page"
+
+
+async def test_seed_detection_reports_both_states():
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from fairline.api.pages import _is_demo_data
+    from fairline.db.models import Base
+    from fairline.seed import seed_demo
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    assert await _is_demo_data(session_factory) is False
+
+    await seed_demo(session_factory)
+
+    # The pages label rows as sample data for exactly as long as this is true,
+    # so a wrong answer either hides the label on seeded data or puts it on a
+    # real user's picks.
+    assert await _is_demo_data(session_factory) is True
+    await engine.dispose()

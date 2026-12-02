@@ -5,6 +5,7 @@ live pybaseball call."""
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from fairline.mlb_stats import (
     _aggregate_batter_games,
@@ -302,3 +303,208 @@ def test_lookup_schedule_context_falls_back_when_the_game_number_is_absent():
     assert _lookup_schedule_context(sched, "2024-04-13", game_number=3) == {
         "day_night": "day"
     }
+
+
+def _statcast_rows(game_pk, home, away, batter, pitcher, half, date="2025-06-14", n=4):
+    """n plate appearances for one batter in one game."""
+    return [
+        {
+            "game_pk": game_pk,
+            "game_date": date,
+            "home_team": home,
+            "away_team": away,
+            "batter": batter,
+            "pitcher": pitcher,
+            "events": "single" if i == 0 else "strikeout",
+            "bat_score": 0,
+            "post_bat_score": 0,
+            "inning": i + 1,
+            "inning_topbot": half,
+        }
+        for i in range(n)
+    ]
+
+
+@pytest.fixture
+def stub_pybaseball(monkeypatch):
+    """Nothing here reaches Baseball Savant or Baseball-Reference."""
+    import pybaseball
+
+    calls = {"statcast": 0, "schedules": [], "lookups": []}
+    state = {"statcast": pd.DataFrame(), "schedule": pd.DataFrame(), "names": {}}
+
+    def fake_statcast(start_dt, end_dt):
+        calls["statcast"] += 1
+        return state["statcast"]
+
+    def fake_schedule(season, team_code):
+        calls["schedules"].append((season, team_code))
+        return state["schedule"]
+
+    def fake_lookup(ids, key_type):
+        calls["lookups"].append(list(ids))
+        pid = int(ids[0])
+        if pid not in state["names"]:
+            return pd.DataFrame()
+        first, last = state["names"][pid]
+        return pd.DataFrame([{"name_first": first, "name_last": last}])
+
+    monkeypatch.setattr(pybaseball, "statcast", fake_statcast)
+    monkeypatch.setattr(pybaseball, "schedule_and_record", fake_schedule)
+    monkeypatch.setattr(pybaseball, "playerid_reverse_lookup", fake_lookup)
+    return calls, state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [pd.DataFrame(), None], ids=["empty-frame", "none"])
+async def test_an_empty_statcast_range_does_no_further_work(stub_pybaseball, empty):
+    from fairline.mlb_stats import fetch_mlb_batter_games
+
+    calls, state = stub_pybaseball
+    state["statcast"] = empty
+
+    assert await fetch_mlb_batter_games("2025-06-14", "2025-06-14") == []
+
+    # An off-day or a date typo returns nothing, and the two lookups below it
+    # scrape Baseball-Reference per team, which is slow and rate limited.
+    assert calls["schedules"] == []
+    assert calls["lookups"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_opposing_pitcher_comes_from_the_other_half_inning(stub_pybaseball):
+    from fairline.mlb_stats import fetch_mlb_batter_games
+
+    calls, state = stub_pybaseball
+    # Judge bats in the bottom (home), so the pitcher he faces is the one who
+    # threw in the bottom half. Devers bats in the top for Boston.
+    state["statcast"] = pd.DataFrame(
+        _statcast_rows(1, "NYY", "BOS", batter=592450, pitcher=700242, half="Bot")
+        + _statcast_rows(1, "NYY", "BOS", batter=646240, pitcher=543037, half="Top")
+    )
+    state["names"] = {
+        592450: ("aaron", "judge"),
+        646240: ("rafael", "devers"),
+        700242: ("brayan", "bello"),
+        543037: ("gerrit", "cole"),
+    }
+
+    rows = await fetch_mlb_batter_games("2025-06-14", "2025-06-14")
+
+    by_player = {r.player: r for r in rows}
+    # Swapping the two halves gives every batter their own team's starter,
+    # which is a plausible-looking matchup and the wrong one.
+    assert by_player["Aaron Judge"].opposing_pitcher == "Brayan Bello"
+    assert by_player["Rafael Devers"].opposing_pitcher == "Gerrit Cole"
+    assert by_player["Aaron Judge"].is_home is True
+    assert by_player["Rafael Devers"].is_home is False
+    # No schedule row for the date, so the default stands.
+    assert by_player["Aaron Judge"].day_night == "day"
+
+
+@pytest.mark.asyncio
+async def test_the_schedule_is_fetched_once_per_team_not_once_per_batter(stub_pybaseball):
+    from fairline.mlb_stats import fetch_mlb_batter_games
+
+    calls, state = stub_pybaseball
+    rows = []
+    for batter in (592450, 646240, 519317):
+        rows += _statcast_rows(1, "NYY", "BOS", batter=batter, pitcher=700242, half="Bot")
+    state["statcast"] = pd.DataFrame(rows)
+    state["names"] = {
+        592450: ("aaron", "judge"),
+        646240: ("rafael", "devers"),
+        519317: ("giancarlo", "stanton"),
+        700242: ("brayan", "bello"),
+    }
+
+    await fetch_mlb_batter_games("2025-06-14", "2025-06-14")
+
+    # Three batters on one team. schedule_and_record scrapes a full season
+    # page, so one request per batter-game would be hundreds for a week.
+    assert calls["schedules"] == [(2025, "NYY")]
+
+
+@pytest.mark.asyncio
+async def test_day_night_comes_from_the_team_schedule(stub_pybaseball):
+    from fairline.mlb_stats import fetch_mlb_batter_games
+
+    calls, state = stub_pybaseball
+    state["statcast"] = pd.DataFrame(
+        _statcast_rows(1, "NYY", "BOS", batter=592450, pitcher=700242, half="Bot")
+    )
+    state["names"] = {592450: ("aaron", "judge"), 700242: ("brayan", "bello")}
+    state["schedule"] = pd.DataFrame(
+        {"Date": ["Saturday, Jun 14"], "D/N": ["N"]}
+    )
+
+    rows = await fetch_mlb_batter_games("2025-06-14", "2025-06-14")
+
+    # Statcast carries no day/night flag at all, which is the only reason the
+    # schedule is scraped.
+    assert rows[0].day_night == "night"
+
+
+def test_player_names_are_title_cased_and_gaps_are_skipped(stub_pybaseball, caplog):
+    import logging
+
+    from fairline.mlb_stats import _lookup_player_names
+
+    calls, state = stub_pybaseball
+    state["names"] = {592450: ("aaron", "judge")}
+
+    with caplog.at_level(logging.WARNING, logger="fairline.mlb_stats"):
+        names = _lookup_player_names([592450, float("nan"), 111111])
+
+    # Statcast writes names lowercase, and a batter id with no Chadwick entry
+    # is normal for a recent call-up. Neither is worth losing the game over.
+    assert names == {592450: "Aaron Judge"}
+    assert [111111] in calls["lookups"]
+    assert not any(any(pd.isna(i) for i in c) for c in calls["lookups"])
+
+    # The isna guard changes no return value: int(nan) raises inside the broad
+    # except below it and the id is skipped either way. What it prevents is a
+    # warning per null id on every range, which is the noise that hides a real
+    # lookup failure.
+    assert not any("nan" in r.message for r in caplog.records)
+
+
+def test_a_failing_player_lookup_does_not_lose_the_rest(
+    stub_pybaseball, monkeypatch, caplog
+):
+    import logging
+
+    import pybaseball
+
+    from fairline.mlb_stats import _lookup_player_names
+
+    calls, state = stub_pybaseball
+    state["names"] = {592450: ("aaron", "judge")}
+    stubbed = pybaseball.playerid_reverse_lookup
+
+    def sometimes_raises(ids, key_type):
+        if int(ids[0]) == 999999:
+            raise RuntimeError("chadwick register unreachable")
+        return stubbed(ids, key_type)
+
+    monkeypatch.setattr(pybaseball, "playerid_reverse_lookup", sometimes_raises)
+
+    with caplog.at_level(logging.WARNING, logger="fairline.mlb_stats"):
+        names = _lookup_player_names([999999, 592450])
+
+    # pybaseball's lookup has no documented exception type, so one bad id must
+    # not take the whole date range with it.
+    assert names == {592450: "Aaron Judge"}
+    assert any("player lookup failed" in r.message for r in caplog.records)
+
+
+def test_schedule_for_team_passes_season_and_code_through(stub_pybaseball):
+    from fairline.mlb_stats import _schedule_for_team
+
+    calls, state = stub_pybaseball
+    state["schedule"] = pd.DataFrame({"Date": ["Saturday, Jun 14"], "D/N": ["D"]})
+
+    df = _schedule_for_team("NYY", 2025)
+
+    assert calls["schedules"] == [(2025, "NYY")]
+    assert list(df["D/N"]) == ["D"]
