@@ -136,3 +136,38 @@ def test_resolve_probable_pitcher_returns_none_when_pitcher_not_yet_announced():
         datetime(2026, 7, 19, 20, 7, tzinfo=timezone.utc), "home",
     )
     assert pitcher is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_game_with_no_usable_date_is_skipped():
+    from fairline.clients.mlb_schedule_client import _BASE, fetch_probable_pitchers
+
+    payload = {
+        "dates": [
+            {
+                "games": [
+                    {"teams": {"home": {}, "away": {}}},
+                    {"gameDate": "not-a-date", "teams": {"home": {}, "away": {}}},
+                    {
+                        "gameDate": "2025-06-14T23:05:00Z",
+                        "teams": {
+                            "home": {"team": {"name": "New York Yankees"}},
+                            "away": {"team": {"name": "Boston Red Sox"}},
+                        },
+                    },
+                ]
+            }
+        ]
+    }
+    respx.get(url__startswith=_BASE).mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+
+    async with httpx.AsyncClient() as client:
+        games = await fetch_probable_pitchers(client, "2025-06-14")
+
+    # One game missing gameDate entirely and one with an unparseable value.
+    # The third is the whole point: a malformed sibling must not cost the
+    # matchup the games that did parse.
+    assert [g["home_team"] for g in games] == ["New York Yankees"]

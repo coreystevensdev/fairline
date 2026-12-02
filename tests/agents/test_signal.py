@@ -54,3 +54,25 @@ async def test_signal_agent_empty_when_no_steam(session_factory):
 async def test_signal_agent_returns_empty_without_session_factory():
     out = await signal_agent({}, session_factory=None)
     assert out == {"steam_signal": {}}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_steam_scan_degrades_to_no_signal(monkeypatch, caplog):
+    import logging
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from fairline.agents.signal import signal_agent
+
+    async def boom(factory):
+        raise SQLAlchemyError("line_snapshots is locked")
+
+    monkeypatch.setattr("fairline.agents.signal.scan_recent_steam", boom)
+
+    with caplog.at_level(logging.WARNING, logger="fairline.agents.signal"):
+        out = await signal_agent({}, session_factory=lambda: None)
+
+    # Steam is a hint that sharpens a pick, not a precondition for making one.
+    # A locked table must cost the signal, not the slate.
+    assert out == {"steam_signal": {}}
+    assert any("steam scan failed" in r.message for r in caplog.records)

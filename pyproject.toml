@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 97.18% across 631 tests, 0 partial branches left.
+# uses: 100.00% across 663 tests, 0 partial branches, 0 missing statements.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -110,6 +110,26 @@ source = ["src/fairline"]
 # filtered by both the window and the prop-market list, which is a spend
 # decision no test had checked.
 #
+# And at 100% statement coverage as of the same day, from 97.18%. The floor is
+# 100 to match, which is a policy rather than a number: a new line without a
+# test fails CI, and a line that genuinely cannot be tested needs an explicit
+# pragma rather than a quiet shortfall.
+#
+# Verified under CI's environment as well as this one, because they differ.
+# taxcite read 100% locally and 99.82% in CI the same day over a branch on
+# os.getenv("DATABASE_URL"): unset locally so the false side came free, always
+# set in CI so only the true side ran. fairline's CI sets ODDS_API_KEY,
+# ANTHROPIC_API_KEY and DATABASE_URL; the suite reads 100.00% with and without
+# all three.
+#
+# mlb_stats.py held 42 of the last 98 lines, all pybaseball wrappers. Two of
+# its tests are worth more than the coverage: the opposing pitcher is keyed by
+# half-inning, so transposing "Bot" and "Top" gives every batter their own
+# team's starter, which is a plausible-looking matchup and the wrong one. And
+# the team schedule is fetched once per team rather than once per batter-game,
+# because schedule_and_record scrapes a full season page and a week of games
+# would otherwise be hundreds of requests.
+#
 # Zero partial branches repo-wide as of 2026-12-02, down from 116. Two of them
 # were closed by configuration rather than a test, and both are marked where
 # they live: exclude_also above drops the `if __name__` guard, and a
@@ -160,5 +180,5 @@ precision = 2
 # pytest imports __main__ rather than running it, so the module guard's body
 # cannot execute under any test and the line otherwise reads as a real gap.
 exclude_also = ["if __name__ == .__main__.:"]
-fail_under = 97
+fail_under = 100
 show_missing = true
