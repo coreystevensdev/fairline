@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 91.12% across 606 tests, 0 partial branches left.
+# uses: 97.18% across 631 tests, 0 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -79,6 +79,7 @@ source = ["src/fairline"]
 #   __main__.py      4 partials -> 0,  14.92% -> 15.96%
 #   the last fifteen, one or two per file across nine modules
 #   __main__.py again, CLI surface:  15.96% -> 41.57%
+#   __main__.py bodies:              41.57% -> 100.0%
 #
 # api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
 # so it needed test surface rather than guard tests. Read endpoints took it to
@@ -98,6 +99,16 @@ source = ["src/fairline"]
 # matchup guards were only reachable with a specific async setup, and two of the
 # tests that closed them passed every mutation until they were rewritten to
 # assert something the guard uniquely causes.
+#
+# The CLI command bodies, last pass: 41.57% to 100.0%. Three findings worth
+# more than the number. _angles and _sim_report both format an average with
+# "+.4f" and both guard it with an is-not-None ternary, because an angle whose
+# picks all settled without a closing line genuinely has avg_clv None and the
+# format raises on it. _watch's --once is the cron entry point and nothing had
+# ever run a second cycle, so neither the sleep nor the loop continuation was
+# exercised. And _settle decides per event whether to spend a props request,
+# filtered by both the window and the prop-market list, which is a spend
+# decision no test had checked.
 #
 # Zero partial branches repo-wide as of 2026-12-02, down from 116. Two of them
 # were closed by configuration rather than a test, and both are marked where
@@ -149,5 +160,5 @@ precision = 2
 # pytest imports __main__ rather than running it, so the module guard's body
 # cannot execute under any test and the line otherwise reads as a real gap.
 exclude_also = ["if __name__ == .__main__.:"]
-fail_under = 91
+fail_under = 97
 show_missing = true
