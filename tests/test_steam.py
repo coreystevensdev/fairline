@@ -10,7 +10,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from fairline.db.models import Base, LineSnapshot
 from fairline.state import BookmakerOdds, GameSnapshot, MarketOdds, Outcome
-from fairline.steam import games_in_window, record_snapshots, snapshot_rows
+from fairline.steam import (
+    _confidence,
+    detect_steam,
+    games_in_window,
+    record_snapshots,
+    snapshot_rows,
+)
 
 NOW = datetime(2026, 1, 15, 17, 0, tzinfo=timezone.utc)
 
@@ -365,3 +371,225 @@ async def test_concurrent_approvals_write_exactly_one_pick(session_factory):
     # fixture; what only this test can show is that two at once produce one
     # pick and one refusal. Reverting the claim makes both calls return a pick
     # id and this test fail on the assertion above.
+
+
+# Eight partial branches here, and the one worth leading with: _confidence had
+# never returned "low". Two of three tiers were exercised and the third was
+# dead, so every candidate the suite had ever seen was medium or high.
+
+
+def _snap(outcome, price, point, when, book="pinnacle", market="spreads", game_id="game-1"):
+    return LineSnapshot(
+        game_id=game_id, sport="americanfootball_nfl", book=book, market=market,
+        outcome=outcome, price=price, point=point, captured_at=when,
+    )
+
+
+class TestConfidence:
+    def test_above_five_percent_is_high(self):
+        assert _confidence(0.051) == "high"
+
+    def test_three_to_five_percent_is_medium(self):
+        assert _confidence(0.03) == "medium"
+        assert _confidence(0.05) == "medium"
+
+    def test_below_three_percent_is_low(self):
+        """The tier that had never been returned."""
+        assert _confidence(0.029) == "low"
+        assert _confidence(0.0) == "low"
+
+
+async def test_record_snapshots_with_no_games_writes_nothing(session_factory):
+    """Returns 0 either way, so the return value does not reach this guard.
+    What it avoids is opening a session and committing an empty transaction."""
+    opened = 0
+
+    def _counting():
+        nonlocal opened
+        opened += 1
+        return session_factory()
+
+    assert await record_snapshots([], _counting, captured_at=NOW) == 0
+    assert opened == 0
+
+
+class TestDetectSteamSkips:
+    def test_a_market_with_one_outcome_cannot_be_devigged(self):
+        """Removing the vig needs both sides. A one-sided group is a partial
+        feed, not a market, and guessing at the other side would invent a
+        probability."""
+        old = [_snap("Kansas City Chiefs", -118, -3.5, NOW - timedelta(minutes=5))]
+        new = [_snap("Kansas City Chiefs", -150, -3.5, NOW)]
+
+        assert detect_steam(old, new) == []
+
+    def test_a_feed_that_drops_one_side_does_not_fire_a_fake_move(self):
+        """This is what the length check is actually for. remove_vig over a
+        single outcome normalises it to 1.0, so comparing a two-sided baseline
+        against a one-sided cycle reads as a jump from 0.52 to 1.00 and would
+        fire the largest steam event the system can produce, off a truncated
+        feed rather than a market move.
+
+        Both sides one-sided cancels out, which is why the symmetric case above
+        cannot catch this."""
+        old = [
+            _snap("Kansas City Chiefs", -118, -3.5, NOW - timedelta(minutes=5)),
+            _snap("Las Vegas Raiders", -102, 3.5, NOW - timedelta(minutes=5)),
+        ]
+        new = [_snap("Kansas City Chiefs", -118, -3.5, NOW)]  # the other side vanished
+
+        assert detect_steam(old, new) == []
+
+    def test_a_group_with_no_prior_snapshot_is_skipped(self):
+        """Nothing to compare against on the first sighting of a market."""
+        new = [
+            _snap("Kansas City Chiefs", -150, -3.5, NOW),
+            _snap("Las Vegas Raiders", 130, 3.5, NOW),
+        ]
+
+        assert detect_steam([], new) == []
+
+    def test_an_outcome_absent_from_the_prior_snapshot_is_skipped(self):
+        """Both groups have two sides, so the group clears the devig check, but
+        one outcome was renamed between cycles. That one has no baseline and has
+        to be skipped rather than compared against the other side."""
+        old = [
+            _snap("Kansas City Chiefs", -118, -3.5, NOW - timedelta(minutes=5)),
+            _snap("Las Vegas Raiders", -102, 3.5, NOW - timedelta(minutes=5)),
+        ]
+        new = [
+            _snap("KC Chiefs", -150, -3.5, NOW),      # renamed, no baseline
+            _snap("Las Vegas Raiders", 130, 3.5, NOW),
+        ]
+
+        events = detect_steam(old, new)
+
+        assert all(e.outcome != "KC Chiefs" for e in events)
+
+
+# The review-queue paths. Approve and reject are reachable from the API and
+# from the CLI, so a missing or already-handled candidate is an ordinary
+# concurrent-click outcome rather than an exotic one.
+
+
+async def test_scan_finds_nothing_when_the_only_baseline_is_older_than_the_window(
+    session_factory,
+):
+    """The window is measured from the newest stored stamp, not from now, so the
+    two cycles have to be far apart from each other rather than merely old. One
+    hour apart against a 12-minute lookback leaves no baseline inside it, which
+    is the point: slow drift is not steam."""
+    from fairline.steam import scan_recent_steam
+
+    latest = NOW
+    for when in (latest - timedelta(hours=1), latest):
+        async with session_factory() as session:
+            session.add(_snap("Kansas City Chiefs", -118, -3.5, when))
+            session.add(_snap("Las Vegas Raiders", -102, 3.5, when))
+            await session.commit()
+
+    assert await scan_recent_steam(session_factory, lookback_minutes=12.0) == []
+
+
+async def test_candidates_skip_an_event_whose_game_is_not_in_the_snapshot(session_factory):
+    """detect_steam works off stored rows and the snapshot list comes from a
+    separate fetch, so the two can disagree. An event with no game cannot be
+    priced against retail."""
+    from fairline.steam import SteamEvent, create_steam_candidates
+
+    event = SteamEvent(
+        game_id="not-in-this-fetch", market="spreads", outcome="Kansas City Chiefs",
+        book="pinnacle", prob_move=0.06, new_prob=0.58,
+        old_price=-118, new_price=-150, old_point=-3.5, new_point=-3.5,
+        crossed_key=False, elapsed_seconds=300.0,
+    )
+
+    # Stored lines for that game_id, including a retail book lagging far enough
+    # to clear min_edge. Without them the function stops at the latest-stamp or
+    # the empty-retail check and never reaches the point where game is actually
+    # dereferenced, which makes this guard untestable: the fields come off
+    # `game` at construction time, so removing the check turns an absent game
+    # into an AttributeError on None rather than a skipped event.
+    async with session_factory() as session:
+        session.add(_snap("Kansas City Chiefs", -118, -3.5, NOW, game_id="not-in-this-fetch"))
+        session.add(_snap("Las Vegas Raiders", -102, 3.5, NOW, game_id="not-in-this-fetch"))
+        session.add(_snap("Kansas City Chiefs", 150, -3.5, NOW,
+                          game_id="not-in-this-fetch", book="draftkings"))
+        await session.commit()
+
+    assert await create_steam_candidates(session_factory, [event], [_game()]) == 0
+
+
+async def test_candidates_skip_a_game_with_no_stored_lines(session_factory):
+    """The game is in the fetch and the event matches it, but nothing has been
+    recorded yet, so there is no retail baseline to compare against."""
+    from fairline.steam import SteamEvent, create_steam_candidates
+
+    event = SteamEvent(
+        game_id="game-1", market="spreads", outcome="Kansas City Chiefs",
+        book="pinnacle", prob_move=0.06, new_prob=0.58,
+        old_price=-118, new_price=-150, old_point=-3.5, new_point=-3.5,
+        crossed_key=False, elapsed_seconds=300.0,
+    )
+
+    assert await create_steam_candidates(session_factory, [event], [_game()]) == 0
+
+
+async def test_approving_a_candidate_that_is_gone_returns_none(session_factory):
+    """Two reviewers, one queue. The second click has to come back empty rather
+    than raise or mint a Pick from nothing."""
+    from fairline.steam import approve_steam_candidate
+
+    assert await approve_steam_candidate(session_factory, "no-such-id", "user-1") is None
+
+
+async def test_rejecting_a_candidate_that_is_gone_returns_false(session_factory):
+    from fairline.steam import reject_steam_candidate
+
+    assert await reject_steam_candidate(session_factory, "no-such-id") is False
+
+
+async def test_rejecting_an_already_handled_candidate_returns_false(session_factory):
+    """Status is the guard, not existence. A candidate already approved must not
+    be flipped to rejected by a stale tab."""
+    from fairline.db.models import SteamCandidate
+    from fairline.steam import reject_steam_candidate
+
+    async with session_factory() as session:
+        session.add(SteamCandidate(
+            id="cand-1", sport="americanfootball_nfl", game_id="game-1",
+            home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
+            commence_time=NOW + timedelta(hours=2), market="spreads",
+            selection="Kansas City Chiefs -3.5", book="draftkings", price=-110,
+            sharp_probability=0.58, implied_probability=0.52, edge_pct=0.06,
+            ev_pct=0.07, rationale="sharp moved", status="approved",
+        ))
+        await session.commit()
+
+    assert await reject_steam_candidate(session_factory, "cand-1") is False
+    async with session_factory() as session:
+        cand = (await session.execute(select(SteamCandidate))).scalars().one()
+    assert cand.status == "approved"
+
+
+async def test_rejecting_a_pending_candidate_marks_it_rejected(session_factory):
+    """The success path. Every other reject test above asserts a refusal, so
+    without this one the branch that actually writes the status is untested."""
+    from fairline.db.models import SteamCandidate
+    from fairline.steam import reject_steam_candidate
+
+    async with session_factory() as session:
+        session.add(SteamCandidate(
+            id="cand-2", sport="americanfootball_nfl", game_id="game-1",
+            home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
+            commence_time=NOW + timedelta(hours=2), market="spreads",
+            selection="Kansas City Chiefs -3.5", book="draftkings", price=-110,
+            sharp_probability=0.58, implied_probability=0.52, edge_pct=0.06,
+            ev_pct=0.07, rationale="sharp moved", status="pending",
+        ))
+        await session.commit()
+
+    assert await reject_steam_candidate(session_factory, "cand-2") is True
+    async with session_factory() as session:
+        cand = (await session.execute(select(SteamCandidate))).scalars().one()
+    assert cand.status == "rejected"
