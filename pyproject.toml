@@ -56,7 +56,7 @@ source = ["src/fairline"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 86.73% across 547 tests, 37 partial branches left.
+# uses: 87.17% across 558 tests, 27 partial branches left.
 #
 # Was 79.72% with 116 partials before any of this. Two files account for the
 # difference and both followed the same pattern, a guard whose refusal side had
@@ -72,6 +72,8 @@ source = ["src/fairline"]
 #   steam.py          8 partials -> 0,  88.21% -> 100.0%
 #
 #   api/routes.py    6 partials -> 0,  52.70% -> 100.0%
+#   props.py         5 partials -> 0,  93.06% -> 100.0%
+#   sim.py           5 partials -> 0,  94.36% -> 97.74%
 #
 # api/routes.py was the odd one out: 6 partials but only 52.7% statement cover,
 # so it needed test surface rather than guard tests. Read endpoints took it to
@@ -92,6 +94,14 @@ source = ["src/fairline"]
 # tests that closed them passed every mutation until they were rewritten to
 # assert something the guard uniquely causes.
 #
+# props.py and sim.py, 2026-12-02: ten partials, and two were worth more than
+# the coverage. rest_lambda_adjustment had no test at all, so the NHL
+# back-to-back penalty had never been applied anywhere, and
+# rest_margin_adjustment's docstring points at it as the place NHL fatigue is
+# handled. And settle_prop_picks normalises a naive commence_time, which SQLite
+# always hands back, so the suite could only ever take that side; the arc the
+# tests had never reached is the one Postgres takes in production.
+#
 # That is lower than the 81.73% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
 # covered; the combined figure does not. So the floor came down with it, which is
@@ -108,5 +118,5 @@ source = ["src/fairline"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
-fail_under = 86
+fail_under = 87
 show_missing = true
