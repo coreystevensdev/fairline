@@ -104,6 +104,96 @@ def _devig_group(rows: list[LineSnapshot]) -> dict[str, float]:
     return {r.outcome: p for r, p in zip(rows, fair)}
 
 
+class SideHistory(NamedTuple):
+    book: str
+    outcome: str
+    first_point: float | None
+    last_point: float | None
+    first_price: int
+    last_price: int
+    low_price: int  # numeric min, the worst price: implied probability falls as the number rises
+    high_price: int  # numeric max, the best price
+    snapshots: int
+    first_at: datetime
+    last_at: datetime
+
+
+class MarketHistory(NamedTuple):
+    sides: list[SideHistory]  # sorted by (book, outcome)
+    sharp_book: str
+    sharp_open: dict[str, float]  # _devig_group over the sharp book's earliest stamp
+    sharp_now: dict[str, float]  # and over its latest stamp
+
+
+async def market_history(
+    session_factory, game_id: str, market: str, sharp_book: str
+) -> MarketHistory:
+    """How one market moved for one game, per book and side, plus the sharp no-vig ends."""
+    from sqlalchemy import select
+
+    async with session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(LineSnapshot)
+                    .where(
+                        LineSnapshot.game_id == game_id,
+                        LineSnapshot.market == market,
+                        LineSnapshot.book.in_(TRACKED_BOOKS),
+                    )
+                    .order_by(LineSnapshot.captured_at, LineSnapshot.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    by_side: dict[tuple[str, str], list[LineSnapshot]] = {}
+    for r in rows:
+        by_side.setdefault((r.book, r.outcome), []).append(r)
+    sides = [
+        SideHistory(
+            book=book,
+            outcome=outcome,
+            first_point=g[0].point,
+            last_point=g[-1].point,
+            first_price=g[0].price,
+            last_price=g[-1].price,
+            low_price=min(r.price for r in g),
+            high_price=max(r.price for r in g),
+            snapshots=len(g),
+            first_at=g[0].captured_at,
+            last_at=g[-1].captured_at,
+        )
+        for (book, outcome), g in sorted(by_side.items())
+    ]
+
+    sharp = [r for r in rows if r.book == sharp_book]
+
+    def devig_at(stamp) -> dict[str, float]:
+        group = [r for r in sharp if r.captured_at == stamp]
+        return _devig_group(group) if len(group) >= 2 else {}
+
+    return MarketHistory(
+        sides,
+        sharp_book,
+        devig_at(sharp[0].captured_at) if sharp else {},
+        devig_at(sharp[-1].captured_at) if sharp else {},
+    )
+
+
+async def has_snapshots(session_factory, game_ids: list[str]) -> bool:
+    if not game_ids:
+        return False
+    from sqlalchemy import select
+
+    async with session_factory() as session:
+        found = await session.execute(
+            select(LineSnapshot.id).where(LineSnapshot.game_id.in_(game_ids)).limit(1)
+        )
+        return found.first() is not None
+
+
 def detect_steam(
     old_rows: list[LineSnapshot],
     new_rows: list[LineSnapshot],
