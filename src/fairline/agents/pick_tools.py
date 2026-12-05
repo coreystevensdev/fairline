@@ -34,6 +34,28 @@ def _figure_sources(messages: list[dict]) -> list[str]:
     return sources
 
 
+def pick_trail(messages: list[dict]) -> list[dict]:
+    answers = {
+        block["tool_use_id"]: block
+        for message in messages[1:]
+        if message["role"] == "user"
+        for block in message["content"]
+        if block["type"] == "tool_result"
+    }
+    return [
+        {
+            "tool": block["name"],
+            "input": block["input"],
+            "result": answers[block["id"]]["content"],
+            "is_error": answers[block["id"]]["is_error"],
+        }
+        for message in messages[1:]
+        if message["role"] == "assistant"
+        for block in message["content"]
+        if block["type"] == "tool_use" and block["id"] in answers
+    ]
+
+
 def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCandidate], list[str]]:
     games = {g.game_id for g in state["games"]}
     lines = {(fl.game_id, fl.market): fl for fl in state["fair_lines"]}

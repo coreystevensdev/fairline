@@ -15,6 +15,7 @@ from fairline.agents.pick_tools import (
     check_submit,
     line_history,
     pick_tools,
+    pick_trail,
     price_check,
     simulate,
 )
@@ -41,7 +42,8 @@ PRICED = (
 def _state(*results: str) -> dict:
     messages: list[dict] = [{"role": "user", "content": "Over=50.0% (source: pinnacle)"}]
     for n, result in enumerate(results, 1):
-        call = {"type": "tool_use", "id": f"t{n}", "name": "price_check", "input": {}}
+        call = {"type": "tool_use", "id": f"t{n}", "name": "price_check",
+            "input": {"game_id": "game-1", "market": "totals"}}
         messages.append({"role": "assistant", "content": [call]})
         block = {"type": "tool_result", "tool_use_id": f"t{n}", "content": result, "is_error": False}
         messages.append({"role": "user", "content": [block]})
@@ -53,6 +55,25 @@ def _state(*results: str) -> dict:
         "pick_turns": len(results),
         "pick_messages": messages,
     }
+
+
+def test_the_trail_pairs_each_call_with_its_result():
+    assert pick_trail(_state(PRICED)["pick_messages"]) == [
+        {"tool": "price_check", "input": {"game_id": "game-1", "market": "totals"}, "result": PRICED, "is_error": False}
+    ]
+
+
+def test_an_accepted_submit_is_not_in_the_trail():
+    submit = {"type": "tool_use", "id": "s1", "name": "submit_picks", "input": {"picks": []}}
+    rejected = {"type": "tool_result", "tool_use_id": "s1", "content": "pick 1: unknown game_id", "is_error": True}
+    again = {"type": "tool_use", "id": "s2", "name": "submit_picks", "input": {"picks": []}}
+    messages = [
+        {"role": "user", "content": "Over=50.0% (source: pinnacle)"},
+        {"role": "assistant", "content": [submit]},
+        {"role": "user", "content": [rejected]},
+        {"role": "assistant", "content": [again]},
+    ]
+    assert [(t["tool"], t["is_error"]) for t in pick_trail(messages)] == [("submit_picks", True)]
 
 
 def _submit_pick(**changes) -> dict:
