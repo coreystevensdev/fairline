@@ -8,7 +8,7 @@ import pytest
 from datetime import datetime, timezone
 
 from fairline.agents.pick import (
-    _SUBMIT_PICKS_TOOL,
+    SUBMIT_PICKS_TOOL,
     _best_retail_price,
     _build_prompt,
     _compute_ev,
@@ -332,10 +332,10 @@ class TestBothSidesSeeTheSim:
 
 
 def test_the_schema_asks_the_model_for_no_price():
-    item = _SUBMIT_PICKS_TOOL["input_schema"]["properties"]["picks"]["items"]
+    item = SUBMIT_PICKS_TOOL["input_schema"]["properties"]["picks"]["items"]
     assert {"best_book", "best_price"}.isdisjoint(item["properties"])
     assert {"best_book", "best_price"}.isdisjoint(item["required"])
-    assert "analyst_notes" not in _SUBMIT_PICKS_TOOL["input_schema"]["properties"]
+    assert "analyst_notes" not in SUBMIT_PICKS_TOOL["input_schema"]["properties"]
 
 
 class TestBuildPromptSections:
@@ -478,5 +478,5 @@ def test_call_model_sends_the_tool_and_the_configured_model():
     # Split out so the cost guard round it can be tested without a live key,
     # which left the call itself untested.
     assert sent["model"] == "claude-test"
-    assert sent["tools"] == [pick_mod._SUBMIT_PICKS_TOOL]
+    assert sent["tools"] == [pick_mod.SUBMIT_PICKS_TOOL]
     assert sent["max_tokens"] == pick_mod.cost.MAX_OUTPUT_TOKENS

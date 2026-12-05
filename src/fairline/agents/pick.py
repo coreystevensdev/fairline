@@ -24,6 +24,7 @@ import anthropic
 from fairline import cost
 from fairline.agents.odds import book_points
 from fairline.clients.odds_api import RETAIL_BOOKS
+from fairline.sim import SCENARIOS
 from fairline.state import (
     FairLine,
     GameSnapshot,
@@ -36,33 +37,97 @@ from fairline.state import (
 
 logger = logging.getLogger(__name__)
 
-_SUBMIT_PICKS_TOOL = {
-    "name": "submit_picks",
-    "description": "Submit structured pick recommendations for human review.",
-    "input_schema": {
+_MIN_EDGE_PCT = 0.02  # only surface picks with at least 2% edge
+
+_MARKETS = ["h2h", "spreads", "totals"]
+
+
+def _closed(properties: dict) -> dict:
+    # strict tool use needs every property required and no extras on each object
+    return {
         "type": "object",
-        "properties": {
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_GAME_AND_MARKET = {"game_id": {"type": "string"}, "market": {"type": "string", "enum": _MARKETS}}
+
+PRICE_CHECK_TOOL = {
+    "name": "price_check",
+    "description": (
+        "Price every side of one market at the sharp book's point: the sharp no-vig, sim and "
+        "blended probabilities, the best retail price at that point with its implied "
+        f"probability, the edge and EV, and whether the side clears the {_MIN_EDGE_PCT:.0%} "
+        "edge floor."
+    ),
+    "strict": True,
+    "input_schema": _closed(_GAME_AND_MARKET),
+}
+
+LINE_HISTORY_TOOL = {
+    "name": "line_history",
+    "description": (
+        "How each book's line for one market moved across the stored snapshots, with the sharp "
+        "book's no-vig probabilities at the first and last snapshot."
+    ),
+    "strict": True,
+    "input_schema": _closed(_GAME_AND_MARKET),
+}
+
+SIMULATE_TOOL = {
+    "name": "simulate",
+    "description": (
+        "The sim's home win, home cover and over probabilities for one game with one input "
+        "removed (injuries, rest or weather), each with its change from as_reported."
+    ),
+    "strict": True,
+    "input_schema": _closed(
+        {"game_id": {"type": "string"}, "scenario": {"type": "string", "enum": list(SCENARIOS)}}
+    ),
+}
+
+SUBMIT_PICKS_TOOL = {
+    "name": "submit_picks",
+    "description": (
+        "Submit your picks and end the analysis. Name each side exactly as price_check prints "
+        "it. An empty picks list passes on the slate."
+    ),
+    "strict": True,
+    "input_schema": _closed(
+        {
             "picks": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "game_id": {"type": "string"},
-                        "market": {"type": "string"},
+                "items": _closed(
+                    {
+                        **_GAME_AND_MARKET,
                         "selection": {"type": "string"},
                         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                         "rationale": {"type": "string"},
                         "risk_flags": {"type": "array", "items": {"type": "string"}},
-                    },
-                    "required": ["game_id", "market", "selection", "confidence", "rationale"],
-                },
+                    }
+                ),
             },
-        },
-        "required": ["picks"],
-    },
+        }
+    ),
 }
 
-_MIN_EDGE_PCT = 0.02  # only surface picks with at least 2% edge
+TOOLS_BY_NAME = {
+    tool["name"]: tool
+    for tool in (PRICE_CHECK_TOOL, LINE_HISTORY_TOOL, SIMULATE_TOOL, SUBMIT_PICKS_TOOL)
+}
+
+
+def offered_tools(state: FairlineState, has_history: bool) -> list[str]:
+    names = ["price_check"]
+    if has_history:
+        names.append("line_history")
+    if state.get("sim_scenarios"):
+        names.append("simulate")
+    return [*names, "submit_picks"]
+
+
 _DEFAULT_SIM_WEIGHT = 0.25  # sharp-dominant until the sim proves CLV on disagreements
 
 
@@ -284,7 +349,7 @@ def _call_model(prompt: str):
     return client.messages.create(
         model=os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6"),
         max_tokens=cost.MAX_OUTPUT_TOKENS,
-        tools=[_SUBMIT_PICKS_TOOL],
+        tools=[SUBMIT_PICKS_TOOL],
         tool_choice={"type": "any"},
         messages=[{"role": "user", "content": prompt}],
     )
