@@ -28,22 +28,31 @@
   Then it stops.
 </p>
 
-<h2>What Claude checked</h2>
-{% for step in trail %}
-<details>
-  <summary><code>{{ step.tool }}</code> {{ step.input|tojson }}{% if step.is_error %} (refused){% endif %}</summary>
-  <pre>{{ step.result }}</pre>
-</details>
-{% endfor %}
-
-<h2>What it submitted</h2>
-{% for p in picks %}
+{% macro pick_card(p) %}
 <div class="empty submitted">
   <p><strong>{{ p.side }}</strong>, {{ p.market }}, {{ p.confidence }} confidence</p>
   <p>{{ p.rationale }}</p>
   {% if p.risk_flags %}<p>Flagged: {{ p.risk_flags|join(", ") }}</p>{% endif %}
 </div>
+{% endmacro %}
+
+<h2>What Claude checked</h2>
+{% for step in trail %}
+<details>
+  {% if step.tool == "submit_picks" %}
+  {# only a refused submit reaches the trail, and tojson would print its prose with \u escapes #}
+  <summary><code>submit_picks</code> {{ step.input.picks|map(attribute="side")|join(", ") }} (refused)</summary>
+  <pre>{{ step.result }}</pre>
+  {% for p in step.input.picks %}{{ pick_card(p) }}{% endfor %}
+  {% else %}
+  <summary><code>{{ step.tool }}</code> {{ step.input|tojson }}{% if step.is_error %} (refused){% endif %}</summary>
+  <pre>{{ step.result }}</pre>
+  {% endif %}
+</details>
 {% endfor %}
+
+<h2>What it submitted</h2>
+{% for p in picks %}{{ pick_card(p) }}{% endfor %}
 
 <h2>What the prices allowed</h2>
 <div class="stat-strip">
