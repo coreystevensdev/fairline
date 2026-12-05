@@ -277,8 +277,11 @@ class TestPricedAtTheSharpPoint:
         assert cand.edge_pct == pytest.approx(0.02381, abs=1e-5)
         assert cand.ev_pct == pytest.approx(0.05)
 
-    def test_a_missing_sharp_point_fails_closed(self):
-        """No sharp book in the snapshot means no point to match, so a retail quote at any point is not a price."""
+    def test_without_a_sharp_book_a_pointed_quote_matches_nothing(self):
+        """No sharp book means no sharp point, and 44.5 never equals a missing one, so the point match drops this quote.
+
+        test_a_retail_quote_with_no_point_is_not_a_price_either is the one that pins the fail-closed rule.
+        """
         game = _retail_game([_over(120, 44.5)])
         assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
 
