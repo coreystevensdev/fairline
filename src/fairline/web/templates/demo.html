@@ -83,12 +83,16 @@
     The model asked for <strong>{{ d.side }}</strong> and said: &ldquo;{{ d.rationale }}&rdquo;
   </p>
   <p>
-    <code>build_candidates</code> dropped it. The edge at the best retail price is under the 2%
-    floor. The model's confidence does not enter that decision.
+    <code>build_candidates</code> dropped it.
+    {% if d.reason == "no_price" %}No retail book quotes a price at the sharp book's point.
+    {% else %}The edge at the best retail price is under the 2% floor.{% endif %}
+    The model's confidence does not enter that decision.
   </p>
 </div>
 {% endfor %}
-{% else %}
+{% elif error %}
+<p class="subhead">The recorded run ended without an accepted <code>submit_picks</code>, so nothing was priced: {{ error }}</p>
+{% elif submitted %}
 <p class="subhead">Nothing was dropped. Every submitted pick cleared the 2% edge floor at the best retail price.</p>
 {% endif %}
 

@@ -58,22 +58,24 @@ def test_the_fixture_states_no_figure_it_did_not_compute(client):
         assert set(pick) == {"game_id", "market", "side", "confidence", "rationale", "risk_flags"}
 
 
-def _recording(attempt=1, error=None):
-    def pick(game_id, side, rationale):
-        return {
-            "game_id": game_id,
-            "market": "h2h",
-            "side": side,
-            "confidence": "low",
-            "rationale": rationale,
-            "risk_flags": [],
-        }
+def _pick(game_id, side, rationale):
+    return {
+        "game_id": game_id,
+        "market": "h2h",
+        "side": side,
+        "confidence": "low",
+        "rationale": rationale,
+        "risk_flags": [],
+    }
 
-    picks = [
-        pick("demo-nfl-kc-buf", "Buffalo Bills", "FanDuel is slow on the Bills."),
-        pick("demo-nfl-dal-phi", "Dallas Cowboys", "DraftKings is paying +135 on a coin flip."),
-        pick("demo-nfl-sea-sf", "Seattle Seahawks", "Seattle off a bye and the price looks generous."),
-    ]
+
+BUFFALO = _pick("demo-nfl-kc-buf", "Buffalo Bills", "FanDuel is slow on the Bills.")
+DALLAS = _pick("demo-nfl-dal-phi", "Dallas Cowboys", "DraftKings is paying +135 on a coin flip.")
+SEATTLE = _pick("demo-nfl-sea-sf", "Seattle Seahawks", "Seattle off a bye and the price looks generous.")
+
+
+def _recording(attempt=1, error=None, picks=None):
+    picks = [BUFFALO, DALLAS, SEATTLE] if picks is None else picks
     messages = [
         {"role": "user", "content": [{"type": "text", "text": "brief"}]},
         {
@@ -127,6 +129,19 @@ def test_the_edge_floor_drops_a_selection_the_model_asked_for(client, write_reco
     assert len(dropped) == 1
     # Not merely thin: the best retail price implies more than the no-vig line.
     assert dropped[0]["side"] == "Seattle Seahawks"
+    assert dropped[0]["reason"] == "under_floor"
+
+
+def test_a_pick_no_retail_book_prices_at_the_sharp_point_says_so(write_recording):
+    from fairline.demo import demo_games, load_recording, priced_recording
+
+    write_recording(picks=[DALLAS])
+    games = demo_games()
+    dal = next(g for g in games if g.game_id == "demo-nfl-dal-phi")
+    dal.bookmakers = [b for b in dal.bookmakers if b.key == "pinnacle"]
+    kept, dropped = priced_recording(load_recording(), games)
+    assert kept == []
+    assert [d["reason"] for d in dropped] == ["no_price"]
 
 
 def test_a_failed_run_submits_nothing(write_recording):
@@ -147,16 +162,38 @@ def test_the_refused_selection_is_shown_with_its_reason(client, write_recording)
     assert "under the 2%" in resp.text
 
 
-def test_the_page_says_when_nothing_was_dropped(client):
+def test_the_page_names_the_missing_retail_price(client, write_recording, monkeypatch):
+    from fairline import demo
+
+    write_recording(picks=[DALLAS])
+    games = demo.demo_games()
+    dal = next(g for g in games if g.game_id == "demo-nfl-dal-phi")
+    dal.bookmakers = [b for b in dal.bookmakers if b.key == "pinnacle"]
+    monkeypatch.setattr(demo, "demo_games", lambda anchor=None: games)
+    resp = client.get("/demo")
+    assert "No retail book" in resp.text
+    assert "under the 2%" not in resp.text
+
+
+def test_a_failed_recording_says_it_priced_nothing(client, write_recording):
+    write_recording(picks=[], error="reached the 6-turn limit")
+    text = client.get("/demo").text
+    assert "reached the 6-turn limit" in text
+    assert "Nothing was dropped" not in text
+
+
+def test_the_page_says_when_nothing_was_dropped(client, write_recording):
+    write_recording(picks=[BUFFALO, DALLAS])
     resp = client.get("/demo")
     assert "Nothing was dropped" in resp.text
     assert "it refused" not in resp.text
 
 
-def test_the_page_shows_the_trail(client):
+def test_the_page_shows_the_trail(client, write_recording):
     from fairline.agents.pick_tools import pick_trail
     from fairline.demo import load_recording
 
+    write_recording()
     trail = pick_trail(load_recording()["messages"])
     assert trail
     details = re.findall(r"<details>(.*?)</details>", client.get("/demo").text, re.S)

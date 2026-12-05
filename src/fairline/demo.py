@@ -37,7 +37,7 @@ from langgraph.types import Command
 
 from fairline import cost
 from fairline.agents.odds import fair_lines_for
-from fairline.agents.pick import TOOLS_BY_NAME, _brief, _model, build_candidates, offered_tools, pick_agent
+from fairline.agents.pick import TOOLS_BY_NAME, _brief, _model, build_candidates, offered_tools, pick_agent, price_side
 from fairline.agents.pick_tools import pick_tools
 from fairline.agents.validate import validate_agent
 from fairline.db.models import GameResult, LineSnapshot
@@ -187,15 +187,24 @@ def priced_recording(
     """Price what the recorded run submitted, with the real pricing path.
 
     Returns the candidates that cleared the edge floor and the submitted picks
-    that did not.
+    that did not, each with a reason: no retail price at the sharp book's point,
+    or an edge under the floor.
     """
-    games = games or demo_games()
+    if games is None:
+        games = demo_games()
     fair_lines = fair_lines_for(games)
     sim_lines = [SimLine.model_validate(sl) for sl in rec["sim_lines"]]
     state: FairlineState = {"games": games, "fair_lines": fair_lines, "sim_lines": sim_lines}  # type: ignore[typeddict-item]
     picks = submitted_picks(rec)
     candidates = build_candidates(state, games, fair_lines, picks)
-    dropped = [p for p in picks if not build_candidates(state, games, fair_lines, [p])]
+    dropped = []
+    for pick in picks:
+        if build_candidates(state, games, fair_lines, [pick]):
+            continue
+        game = next(g for g in games if g.game_id == pick["game_id"])
+        fl = next(f for f in fair_lines if (f.game_id, f.market) == (pick["game_id"], pick["market"]))
+        side = price_side(game, fl, fl.outcomes.index(pick["side"]), sim_lines)
+        dropped.append({**pick, "reason": "no_price" if side.edge is None else "under_floor"})
     return candidates, dropped
 
 

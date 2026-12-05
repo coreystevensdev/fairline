@@ -162,6 +162,7 @@ async def demo_page(request: Request):
             "candidates": candidates,
             "dropped": dropped,
             "submitted": len(picks),
+            "error": rec["error"],
         },
     )
 
