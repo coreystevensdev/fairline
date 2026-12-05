@@ -49,6 +49,8 @@ _MARKETS = ["h2h", "spreads", "totals"]
 MAX_PICK_TURNS = 6
 MAX_CALLS_PER_TURN = 8
 
+_model_lock = asyncio.Lock()
+
 _CLOSING = (
     "Use the tools to check what you need before you pick. Check a side with price_check before you submit it, "
     "and name each pick's side exactly as price_check prints it, inside the quotes.\n"
@@ -486,31 +488,33 @@ async def pick_agent(state: FairlineState, session_factory=None) -> dict:
 
     request = {"tools": [TOOLS_BY_NAME[n] for n in names], "messages": transcript}
 
-    # Estimated, not probed with zero: the budget layer tests spend + cost, so a
-    # zero probe cannot refuse until the budget is already overspent.
-    verdict = cost.generation_cap.check(cost.worst_case(request))
-    if not verdict.allowed:
-        logger.warning("pick_agent: refused, cap tripped on %s (spent %.4f)",
-                       verdict.trip, verdict.monthly_spend)
-        return {
-            "candidates": [],
-            "error": (
-                "Monthly model budget is spent, so no picks were generated. "
-                "Research from this run is still in state."
-            ),
-        }
+    # One model call at a time per process keeps the cap exact, and the cap is per process anyway.
+    async with _model_lock:
+        # Estimated, not probed with zero: the budget layer tests spend + cost, so a
+        # zero probe cannot refuse until the budget is already overspent.
+        verdict = cost.generation_cap.check(cost.worst_case(request))
+        if not verdict.allowed:
+            logger.warning("pick_agent: refused, cap tripped on %s (spent %.4f)",
+                           verdict.trip, verdict.monthly_spend)
+            return {
+                "candidates": [],
+                "error": (
+                    "Monthly model budget is spent, so no picks were generated. "
+                    "Research from this run is still in state."
+                ),
+            }
 
-    resp = await asyncio.to_thread(_call_model, request)
+        resp = await asyncio.to_thread(_call_model, request)
 
-    # Reached for directly. A missing usage block should take the run down, not
-    # quietly skip the ledger write and leave the cap counting a budget nobody
-    # is spending from.
-    decision = cost.generation_cap.evaluate(
-        cost.call_cost(resp.usage.input_tokens, resp.usage.output_tokens)
-    )
-    if not decision.allowed:
-        logger.warning("pick_agent: that call tripped %s at %.4f",
-                       decision.trip, decision.observed)
+        # Reached for directly. A missing usage block should take the run down, not
+        # quietly skip the ledger write and leave the cap counting a budget nobody
+        # is spending from.
+        decision = cost.generation_cap.evaluate(
+            cost.call_cost(resp.usage.input_tokens, resp.usage.output_tokens)
+        )
+        if not decision.allowed:
+            logger.warning("pick_agent: that call tripped %s at %.4f",
+                           decision.trip, decision.observed)
 
     turn = {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in resp.content]}
     out = {

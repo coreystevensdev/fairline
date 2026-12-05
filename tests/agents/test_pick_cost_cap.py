@@ -8,6 +8,7 @@ seeded rows and never reaches this path, which is not the same as a guard.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -166,6 +167,24 @@ async def test_a_long_transcript_is_priced_before_the_call(monkeypatch):
 
     assert model.requests == []
     assert out["error"].startswith("Monthly model budget is spent")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_turns_cannot_both_pass_the_budget(monkeypatch):
+    """Two runs share the cap. Without a lock the second check runs while the
+    first call is still out, against a ledger that does not hold its spend."""
+    heavy = dict(input_tokens=30_000, output_tokens=0)
+    model = ScriptedModel(_turn(**heavy), _turn(**heavy))
+    monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=0.10))
+    monkeypatch.setattr(pick, "_call_model", model)
+    monkeypatch.setattr(pick, "_model_lock", asyncio.Lock())
+
+    results = await asyncio.gather(pick.pick_agent(_state()), pick.pick_agent(_state()))
+
+    assert len(model.requests) == 1
+    errors = [r["error"] for r in results]
+    assert errors.count(None) == 1
+    assert next(e for e in errors if e).startswith("Monthly model budget is spent")
 
 
 @pytest.mark.asyncio
