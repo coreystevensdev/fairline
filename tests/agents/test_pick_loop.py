@@ -117,7 +117,9 @@ async def test_the_turn_cap_refuses_a_seventh_call(monkeypatch):
     assert out["error"] == "Claude reached the 6-turn limit without an accepted submit_picks, so no picks were generated."
 
 
-@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+@pytest.mark.parametrize(
+    "stop_reason", ["refusal", "max_tokens", "stop_sequence", "pause_turn", "model_context_window_exceeded"]
+)
 async def test_a_stop_that_ran_nothing_ends_the_run(monkeypatch, stop_reason):
     monkeypatch.setattr(pick, "_call_model", ScriptedModel(message(text("..."), stop_reason=stop_reason)))
 

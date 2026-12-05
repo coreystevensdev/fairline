@@ -523,7 +523,7 @@ async def pick_agent(state: FairlineState, session_factory=None) -> dict:
         "pick_tool_names": names,
         "error": None,
     }
-    if resp.stop_reason in ("refusal", "max_tokens"):
+    if resp.stop_reason not in ("tool_use", "end_turn"):
         out["candidates"] = []
         out["error"] = (
             f"Claude's turn ended with stop_reason {resp.stop_reason}, "
