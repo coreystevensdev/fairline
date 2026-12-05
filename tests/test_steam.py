@@ -660,13 +660,24 @@ class TestMarketHistory:
     async def test_low_and_high_come_from_the_whole_run_not_its_ends(self, session_factory):
         await self._store(session_factory, [
             _snap(KC, -110, -3.0, NOW - timedelta(hours=2), book="draftkings"),
-            _snap(KC, -140, -3.5, NOW - timedelta(hours=1), book="draftkings"),
+            _snap(KC, -140, -3.0, NOW - timedelta(hours=1), book="draftkings"),
             _snap(KC, -105, -3.0, NOW, book="draftkings"),
         ])
         h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
         (dk,) = h.sides
         assert (dk.low_price, dk.high_price, dk.first_price, dk.last_price) == (-140, -105, -110, -105)
         assert h.sharp_open == h.sharp_now == {}
+
+    async def test_the_price_range_only_covers_the_last_point(self, session_factory):
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, NOW - timedelta(hours=2), book="draftkings"),
+            _snap(KC, -140, -2.5, NOW - timedelta(hours=1), book="draftkings"),
+            _snap(KC, -105, -3.5, NOW, book="draftkings"),
+            _snap(KC, -125, -3.5, NOW - timedelta(minutes=30), book="draftkings"),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        (dk,) = h.sides
+        assert (dk.low_price, dk.high_price, dk.last_point) == (-125, -105, -3.5)
 
     async def test_a_game_with_no_rows_has_an_empty_history(self, session_factory):
         empty = await market_history(session_factory, "nope", "spreads", "pinnacle")

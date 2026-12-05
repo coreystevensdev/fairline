@@ -111,8 +111,8 @@ class SideHistory(NamedTuple):
     last_point: float | None
     first_price: int
     last_price: int
-    low_price: int  # numeric min, the worst price: implied probability falls as the number rises
-    high_price: int  # numeric max, the best price
+    low_price: int  # numeric min at last_point, the worst price: implied probability falls as the number rises
+    high_price: int  # numeric max at last_point, the best price
     snapshots: int
     first_at: datetime
     last_at: datetime
@@ -159,8 +159,8 @@ async def market_history(
             last_point=g[-1].point,
             first_price=g[0].price,
             last_price=g[-1].price,
-            low_price=min(r.price for r in g),
-            high_price=max(r.price for r in g),
+            low_price=min(r.price for r in g if r.point == g[-1].point),
+            high_price=max(r.price for r in g if r.point == g[-1].point),
             snapshots=len(g),
             first_at=g[0].captured_at,
             last_at=g[-1].captured_at,
