@@ -16,6 +16,7 @@ from fairline.agents.pick import (
     _format_team_stats,
     _format_trends,
     _selection_label,
+    _side_sim_probability,
     _sim_probability,
     build_candidates,
 )
@@ -296,6 +297,35 @@ class TestPricedAtTheSharpPoint:
         assert _selection_label("spreads", "Las Vegas Raiders", 3.5) == "Las Vegas Raiders +3.5"
         assert _selection_label("totals", "Over", 44.5) == "Over 44.5"
         assert _selection_label("h2h", "Kansas City Chiefs", None) == "Kansas City Chiefs"
+
+
+def _h2h_game(away_price):
+    return _retail_game([BookmakerOdds(key="draftkings", title="DK", markets=[MarketOdds(key="h2h", outcomes=[
+        Outcome(name="Kansas City Chiefs", price=-200), Outcome(name="Las Vegas Raiders", price=away_price)])])])
+
+
+HOME_SIM = {"sim_lines": [_sim(market="h2h", selection="Kansas City Chiefs", probability=0.70)]}
+RAIDERS = [_pick("Las Vegas Raiders", market="h2h")]
+
+
+class TestBothSidesSeeTheSim:
+    def test_the_away_side_takes_the_complement_of_the_home_sim(self):
+        """Home is 55% sharp and 70% in the sim, so the Raiders blend to 41.25%, under the 41.7% +140 implies."""
+        assert build_candidates(HOME_SIM, [_h2h_game(140)], [_fl(market="h2h")], RAIDERS) == []
+
+    def test_a_complemented_side_clears_the_floor_at_a_longer_price(self):
+        [cand] = build_candidates(HOME_SIM, [_h2h_game(160)], [_fl(market="h2h")], RAIDERS)
+        assert cand.sim_probability == pytest.approx(0.30)
+        assert cand.blended_probability == pytest.approx(0.4125)
+        assert cand.edge_pct == pytest.approx(0.027885, abs=1e-6)
+
+    def test_a_line_for_the_side_itself_wins_over_the_complement(self):
+        lines = HOME_SIM["sim_lines"] + [_sim(market="h2h", selection="Las Vegas Raiders", probability=0.40)]
+        assert _side_sim_probability(lines, GAME, "h2h", ["Kansas City Chiefs", "Las Vegas Raiders"], 1) == 0.40
+
+    def test_no_complement_outside_a_two_way_market(self):
+        outcomes = ["Kansas City Chiefs", "Las Vegas Raiders", "Draw"]
+        assert _side_sim_probability(HOME_SIM["sim_lines"], GAME, "h2h", outcomes, 1) is None
 
 
 def test_the_schema_asks_the_model_for_no_price():

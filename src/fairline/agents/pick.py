@@ -88,6 +88,16 @@ def _sim_probability(
     return None
 
 
+def _side_sim_probability(
+    sim_lines: list[SimLine], game: GameSnapshot, market: str, outcomes: list[str], idx: int
+) -> float | None:
+    own = _sim_probability(sim_lines, game, market, outcomes[idx])
+    if own is None and len(outcomes) == 2:
+        other = _sim_probability(sim_lines, game, market, outcomes[1 - idx])
+        return None if other is None else 1 - other
+    return own
+
+
 def _best_retail_price(
     game: GameSnapshot, market_key: str, outcome_name: str, point: float | None
 ) -> tuple[str, int] | None:
@@ -138,7 +148,7 @@ def price_side(game: GameSnapshot, fl: FairLine, idx: int, sim_lines: list[SimLi
     outcome = fl.outcomes[idx]
     point = book_points(game, fl.market, fl.source_book).get(outcome)
     sharp_prob = fl.fair_probs[idx]
-    sim_prob = _sim_probability(sim_lines, game, fl.market, outcome)
+    sim_prob = _side_sim_probability(sim_lines, game, fl.market, fl.outcomes, idx)
     blended_prob = blend_probability(sharp_prob, sim_prob, _sim_weight())
     label = _selection_label(fl.market, outcome, point)
 
