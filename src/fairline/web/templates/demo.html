@@ -9,24 +9,43 @@
 </p>
 
 <p class="demo-banner" role="note">
-  Fixed inputs, real pipeline. The book prices are what the odds feed returned and the three
-  selections are what the model chose; nothing here states a figure the code did not compute.
-  Every probability, edge and EV below comes from the same two functions the live run calls,
-  <code>fair_lines_for</code> and <code>build_candidates</code>. Approving writes no rows, so the
-  record page stays the record.
+  <strong>Recorded run</strong>, {{ recorded_at.strftime("%b %-d, %Y") }}{% if attempt > 1 %}, attempt {{ attempt }}{% endif %}.
+  The inputs are fixed and the pick step is one real run of the tool loop, replayed:
+  {{ turns }} turns, ${{ "%.2f"|format(cost_usd) }}, {{ model }}. The model's words are shown as it wrote
+  them. Every probability, edge and EV below is computed now by
+  <code>fair_lines_for</code> and <code>build_candidates</code>, the same functions the live run
+  calls. Approving writes no rows, so the record page stays the record.
 </p>
 
 <h2>Where the pause sits</h2>
 <pre class="topo" aria-label="Pipeline topology">odds ─┬─ weather ─┐
       ├─ injury  ─┤
-      ├─ stats   ─┼─ trends ─ sim ─ pick ─<span class="topo-gate">[ you are here ]</span>─ validate
+      ├─ stats   ─┼─ trends ─ sim ─ pick ⇄ tools ─<span class="topo-gate">[ you are here ]</span>─ validate
       └─ signal  ─┘</pre>
 <p class="subhead">
-  Four research agents run in parallel, their output converges on the simulation, and the model
-  proposes from what the prices and the research say. Then it stops.
+  Four research agents run in parallel and their output converges on the simulation. The model
+  then loops with its tools, checking prices, line history and the simulation, until it submits.
+  Then it stops.
 </p>
 
-<h2>What the model asked for, and what the prices allowed</h2>
+<h2>What Claude checked</h2>
+{% for step in trail %}
+<details>
+  <summary><code>{{ step.tool }}</code> {{ step.input|tojson }}{% if step.is_error %} (refused){% endif %}</summary>
+  <pre>{{ step.result }}</pre>
+</details>
+{% endfor %}
+
+<h2>What it submitted</h2>
+{% for p in picks %}
+<div class="empty submitted">
+  <p><strong>{{ p.side }}</strong>, {{ p.market }}, {{ p.confidence }} confidence</p>
+  <p>{{ p.rationale }}</p>
+  {% if p.risk_flags %}<p>Flagged: {{ p.risk_flags|join(", ") }}</p>{% endif %}
+</div>
+{% endfor %}
+
+<h2>What the prices allowed</h2>
 <div class="stat-strip">
   <div><div class="label">Selections submitted</div><div class="value">{{ submitted }}</div></div>
   <div><div class="label">Cleared the edge floor</div><div class="value">{{ candidates|length }}</div></div>
@@ -57,19 +76,26 @@
 </table>
 
 {% if dropped %}
-<h2>The one it refused</h2>
+<h2>{{ "The one it refused" if dropped|length == 1 else "The ones it refused" }}</h2>
 {% for d in dropped %}
 <div class="empty refused">
   <p>
-    The model asked for <strong>{{ d.selection }}</strong> and said: &ldquo;{{ d.rationale }}&rdquo;
+    The model asked for <strong>{{ d.side }}</strong> and said: &ldquo;{{ d.rationale }}&rdquo;
   </p>
   <p>
-    <code>build_candidates</code> dropped it. The best retail price on that side implies a higher
-    probability than the no-vig line does, so there is no edge to take, and the 2% floor is below
-    zero here rather than merely thin. The model's confidence does not enter that decision.
+    <code>build_candidates</code> dropped it.
+    {% if d.reason == "no_price" %}No retail book quotes a price at the sharp book's point.
+    {% else %}The edge at the best retail price is under the 2% floor.{% endif %}
+    The model's confidence does not enter that decision.
   </p>
 </div>
 {% endfor %}
+{% elif error %}
+<p class="subhead">The recorded run ended without an accepted <code>submit_picks</code>, so nothing was priced: {{ error }}</p>
+{% elif submitted %}
+<p class="subhead">Nothing was dropped. Every submitted pick cleared the 2% edge floor at the best retail price.</p>
+{% else %}
+<p class="subhead">Claude passed on the slate and submitted no picks, so there was nothing to price.</p>
 {% endif %}
 
 <h2>Your turn</h2>

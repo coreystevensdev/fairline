@@ -22,6 +22,7 @@ from sqlalchemy import desc, select
 
 from langgraph.errors import GraphInterrupt
 
+from fairline.agents.pick_tools import pick_trail
 from fairline.api.auth import Principal, require_user
 from fairline.api.main import get_graph
 from fairline.runs import claim_run, create_run, fetch_run, update_run
@@ -53,6 +54,7 @@ class RunStatusResponse(BaseModel):
     status: str  # "running" | "awaiting_review" | "complete" | "error"
     candidates: list[dict] = []
     approved_picks: list[dict] = []
+    trail: list[dict] = []
     error: str | None = None
 
 
@@ -198,6 +200,7 @@ async def get_run(run_id: str, user: Principal = Depends(require_user)):
             status=run["status"],
             candidates=candidates,
             approved_picks=approved,
+            trail=pick_trail(state.values.get("pick_messages") or []),
             error=state.values.get("error"),
         )
     except Exception as exc:

@@ -307,19 +307,94 @@ def _market_points(game: GameSnapshot, market: str) -> dict[str, float]:
     return book_points(game, market, best_sharp_book(game))
 
 
+SCENARIOS = {
+    "as_reported": {},
+    "without_injuries": {"home_inj": 0.0, "away_inj": 0.0},
+    "without_rest": {"home_ctx": {}, "away_ctx": {}},
+    "without_weather": {"wind": None},
+}
+
+
+def _game_probabilities(
+    sport: str,
+    game: GameSnapshot,
+    ratings: dict,
+    rates: dict,
+    league_avg: float,
+    points: dict[str, float],
+    inputs: dict,
+) -> dict[str, float]:
+    """Model probability per market for one game under one set of inputs."""
+    model = SPORT_MODELS[sport]
+    home_ctx, away_ctx = inputs["home_ctx"], inputs["away_ctx"]
+    home_inj, away_inj, wind = inputs["home_inj"], inputs["away_inj"], inputs["wind"]
+    if model["family"] == "normal":
+        expected = (
+            ratings.get(game.home_team, 0.0)
+            - ratings.get(game.away_team, 0.0)
+            + model["hfa"]
+            + rest_margin_adjustment(sport, home_ctx, away_ctx)
+            + home_inj
+            - away_inj
+        )
+        sigma = model["sigma_margin"]
+        h2h_prob = _phi(expected / sigma)
+
+        def cover(point):
+            return _phi((expected + point) / sigma)
+
+        exp_total = expected_total(rates, league_avg, game.home_team, game.away_team)
+        if wind is not None:
+            from fairline.weather import wind_total_adjustment
+
+            exp_total += wind_total_adjustment(wind)
+
+        def over(line):
+            return over_probability(exp_total, line, model["sigma_total"])
+    else:
+        zero = {"off": 0.0, "def": 0.0}
+        h = rates.get(game.home_team, zero)
+        a = rates.get(game.away_team, zero)
+        lam_home = max(
+            0.2,
+            league_avg + h["off"] + a["def"] + model["hfa"] / 2
+            + rest_lambda_adjustment(sport, home_ctx) + home_inj,
+        )
+        lam_away = max(
+            0.2,
+            league_avg + a["off"] + h["def"] - model["hfa"] / 2
+            + rest_lambda_adjustment(sport, away_ctx) + away_inj,
+        )
+        h2h_prob = poisson_win_probability(lam_home, lam_away)
+
+        def cover(point):
+            return poisson_cover_probability(lam_home, lam_away, point)
+
+        def over(line):
+            return poisson_over_probability(lam_home + lam_away, line)
+
+    out = {"h2h": h2h_prob}
+    if "spreads" in points:
+        out["spreads"] = cover(points["spreads"])
+    if "totals" in points:
+        out["totals"] = over(points["totals"])
+    return out
+
+
 async def sim_agent(state: FairlineState, session_factory=None) -> dict:
     """Compute model probabilities for the slate from stored results.
 
     Caller-supplied sim lines keep the last word: the model only fills
-    game/market combinations the request left empty. NFL only for now; other
-    sports pass through untouched (their margin distributions need different
-    families, per the design doc).
+    game/market combinations the request left empty. Also fills sim_scenarios,
+    the per-game what-if runs the pick agent's simulate tool reads. NFL only
+    for now; other sports pass through untouched (their margin distributions
+    need different families, per the design doc).
     """
     caller_lines: list[SimLine] = list(state.get("sim_lines", []))
     games = state.get("games", [])
     sport = state.get("sport", "americanfootball_nfl")
     if not games or session_factory is None or sport not in SPORT_MODELS:
-        return {"sim_lines": caller_lines}
+        return {"sim_lines": caller_lines, "sim_scenarios": {}}
     model = SPORT_MODELS[sport]
     game_weather = state.get("game_weather", {}) or {}
     team_trends = state.get("team_trends", {}) or {}
@@ -338,7 +413,7 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
             .all()
         )
     if not rows:
-        return {"sim_lines": caller_lines}
+        return {"sim_lines": caller_lines, "sim_scenarios": {}}
 
     sim_input = [
         {
@@ -355,51 +430,29 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
 
     covered = {(sl.home_team, sl.away_team, sl.market) for sl in caller_lines}
     model_lines: list[SimLine] = []
+    scenarios: dict[str, dict[str, dict[str, float]]] = {}
     for game in games:
-        home_ctx = team_trends.get(game.home_team, {})
-        away_ctx = team_trends.get(game.away_team, {})
-        home_inj = (team_injuries.get(game.home_team) or {}).get("adjustment", 0.0)
-        away_inj = (team_injuries.get(game.away_team) or {}).get("adjustment", 0.0)
-        if model["family"] == "normal":
-            expected = (
-                ratings.get(game.home_team, 0.0)
-                - ratings.get(game.away_team, 0.0)
-                + model["hfa"]
-                + rest_margin_adjustment(sport, home_ctx, away_ctx)
-                + home_inj
-                - away_inj
+        as_reported = {
+            "home_ctx": team_trends.get(game.home_team, {}),
+            "away_ctx": team_trends.get(game.away_team, {}),
+            "home_inj": (team_injuries.get(game.home_team) or {}).get("adjustment", 0.0),
+            "away_inj": (team_injuries.get(game.away_team) or {}).get("adjustment", 0.0),
+            "wind": (game_weather.get(game.game_id) or {}).get("wind_mph"),
+        }
+        home_point = _market_points(game, "spreads").get(game.home_team)
+        total_line = _market_points(game, "totals").get("Over")
+        points = {}
+        if home_point is not None:
+            points["spreads"] = home_point
+        if total_line is not None:
+            points["totals"] = total_line
+        scenarios[game.game_id] = {
+            name: _game_probabilities(
+                sport, game, ratings, rates, league_avg, points, {**as_reported, **override}
             )
-            sigma = model["sigma_margin"]
-            h2h_prob = _phi(expected / sigma)
-            def cover(point):
-                return _phi((expected + point) / sigma)
-            exp_total = expected_total(rates, league_avg, game.home_team, game.away_team)
-            wind = (game_weather.get(game.game_id) or {}).get("wind_mph")
-            if wind is not None:
-                from fairline.weather import wind_total_adjustment
-
-                exp_total += wind_total_adjustment(wind)
-            def over(line):
-                return over_probability(exp_total, line, model["sigma_total"])
-        else:
-            zero = {"off": 0.0, "def": 0.0}
-            h = rates.get(game.home_team, zero)
-            a = rates.get(game.away_team, zero)
-            lam_home = max(
-                0.2,
-                league_avg + h["off"] + a["def"] + model["hfa"] / 2
-                + rest_lambda_adjustment(sport, home_ctx) + home_inj,
-            )
-            lam_away = max(
-                0.2,
-                league_avg + a["off"] + h["def"] - model["hfa"] / 2
-                + rest_lambda_adjustment(sport, away_ctx) + away_inj,
-            )
-            h2h_prob = poisson_win_probability(lam_home, lam_away)
-            def cover(point):
-                return poisson_cover_probability(lam_home, lam_away, point)
-            def over(line):
-                return poisson_over_probability(lam_home + lam_away, line)
+            for name, override in SCENARIOS.items()
+        }
+        probs = scenarios[game.game_id]["as_reported"]
 
         if (game.home_team, game.away_team, "h2h") not in covered:
             model_lines.append(
@@ -408,30 +461,27 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
                     away_team=game.away_team,
                     market="h2h",
                     selection=game.home_team,
-                    probability=h2h_prob,
+                    probability=probs["h2h"],
                 )
             )
-        points = _market_points(game, "spreads")
-        home_point = points.get(game.home_team)
-        if home_point is not None and (game.home_team, game.away_team, "spreads") not in covered:
+        if "spreads" in probs and (game.home_team, game.away_team, "spreads") not in covered:
             model_lines.append(
                 SimLine(
                     home_team=game.home_team,
                     away_team=game.away_team,
                     market="spreads",
                     selection=f"{game.home_team} {home_point:+g}",
-                    probability=cover(home_point),
+                    probability=probs["spreads"],
                 )
             )
-        total_line = _market_points(game, "totals").get("Over")
-        if total_line is not None and (game.home_team, game.away_team, "totals") not in covered:
+        if "totals" in probs and (game.home_team, game.away_team, "totals") not in covered:
             model_lines.append(
                 SimLine(
                     home_team=game.home_team,
                     away_team=game.away_team,
                     market="totals",
                     selection=f"Over {total_line:g}",
-                    probability=over(total_line),
+                    probability=probs["totals"],
                 )
             )
 
@@ -441,4 +491,4 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
         len(rows),
         len(caller_lines),
     )
-    return {"sim_lines": caller_lines + model_lines}
+    return {"sim_lines": caller_lines + model_lines, "sim_scenarios": scenarios}

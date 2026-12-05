@@ -396,6 +396,40 @@ async def _seed_demo(reset: bool) -> None:
     print("the pages label these rows as sample data for as long as they are present")
 
 
+async def _record_demo(out: str | None) -> None:
+    import json
+    from pathlib import Path
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from fairline.db.models import Base
+    from fairline.demo import RECORDING_PATH, load_demo_history, record_run
+
+    path = Path(out or RECORDING_PATH)
+    previous = None
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
+            previous = json.load(f)
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        await load_demo_history(factory)
+        record = await record_run(factory, previous)
+    finally:
+        await engine.dispose()
+
+    # ensure_ascii stays on: a dash in the model's text is stored as an escape, and the text is unchanged
+    with path.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(record, indent=2))
+    print(f"attempt {record['attempt']}, wrote {path}, cost ${record['cost_usd']:.4f}")
+    if record["error"]:
+        print(f"the run ended on an error: {record['error']}")
+        raise SystemExit(1)
+
+
 async def _create_user(email: str) -> None:
     from fairline.api.auth import issue_api_key
     from fairline.db.session import get_session_factory
@@ -446,6 +480,11 @@ def main() -> None:
     seed.add_argument(
         "--reset", action="store_true", help="delete existing demo rows first"
     )
+    record_demo = sub.add_parser(
+        "record-demo",
+        help="run the pick loop against the fixed demo fixtures and save the run for the demo page",
+    )
+    record_demo.add_argument("--out", help="where to write the recording (default: the packaged demo_run.json)")
     create_user = sub.add_parser(
         "create-user", help="create a user (or rotate their key) and print the API key once"
     )
@@ -575,6 +614,8 @@ def main() -> None:
         asyncio.run(_matchup(args.sport, args.markets, args.min_edge, args.max_events))
     elif args.command == "seed-demo":
         asyncio.run(_seed_demo(args.reset))
+    elif args.command == "record-demo":
+        asyncio.run(_record_demo(args.out))
     # Exhaustive: dest="command" is required, so argparse rejects anything with
     # no arm here before this chain runs. test_cli_dispatch keeps that true.
     elif args.command == "watch":  # pragma: no branch

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -140,17 +141,28 @@ async def record_page(request: Request):
 # keyless on purpose: see fairline/demo.py for what is fixed and what is real.
 @router.get("/demo", include_in_schema=False)
 async def demo_page(request: Request):
-    from fairline.demo import DEMO_SELECTIONS, priced_selections
+    from fairline.agents.pick_tools import pick_trail
+    from fairline.demo import load_recording, priced_recording, submitted_picks
 
-    candidates, dropped = priced_selections()
+    rec = load_recording()
+    candidates, dropped = priced_recording(rec)
+    picks = submitted_picks(rec)
     return templates.TemplateResponse(
         request,
         "demo.html",
         {
             "page": "demo",
+            "trail": pick_trail(rec["messages"]),
+            "recorded_at": datetime.fromisoformat(rec["recorded_at"]),
+            "model": rec["model"],
+            "turns": sum(m["role"] == "assistant" for m in rec["messages"]),
+            "cost_usd": rec["cost_usd"],
+            "attempt": rec["attempt"],
+            "picks": picks,
             "candidates": candidates,
             "dropped": dropped,
-            "submitted": len(DEMO_SELECTIONS),
+            "submitted": len(picks),
+            "error": rec["error"],
         },
     )
 

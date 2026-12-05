@@ -1,16 +1,16 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![682 tests](https://img.shields.io/badge/tests-682-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![788 tests](https://img.shields.io/badge/tests-788-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
 
 The pages are open at **[fairline.coreystevens.dev](https://fairline.coreystevens.dev/)**, no signup. They are running on seeded sample data, which the pages say on every screen, because a graded betting record that is not real is a claim about performance.
 
-[The gate](https://fairline.coreystevens.dev/demo) is the one you can operate. It stages a real run, pauses on the `interrupt()`, and waits for you to approve or decline before the validator sees anything. The book prices and the model's three selections are fixed; every probability, edge and EV on the page is computed by the same two functions a live run calls. Two of those three selections clear the 2% edge floor and the third is dropped on price, which is the pipeline declining a pick the model asked for.
+[The gate](https://fairline.coreystevens.dev/demo) is the one you can operate. It replays one recorded run of the pick loop: Claude's lookups and what each returned, the two picks it submitted, then the real pause on the `interrupt()` where you approve or decline before the validator sees anything. The book prices are fixed and the model's words come from the recording, but every probability, edge and EV on the page is computed by the same functions a live run calls, and both recorded picks clear the 2% edge floor. The page replays that one run and does not call a model.
 
-Every bookmaker builds a margin into its odds, called vig. Strip the vig out of a sharp book's line and you get that market's honest estimate of what will happen. Fairline does that to Pinnacle's lines via The Odds API, then has Claude surface the retail prices that beat it. A LangGraph `interrupt()` pauses the pipeline for approval before any pick is recorded, and you can operate that pause yourself at [/demo](https://fairline.coreystevens.dev/demo). Nothing here places a wager, because no bet-slip or bookmaker-submission code exists in the repo: what it keeps is a track record, not a trading history.
+Every bookmaker builds a margin into its odds, called vig. Strip the vig out of a sharp book's line and you get that market's honest estimate of what will happen. Fairline does that to Pinnacle's lines via The Odds API, then has Claude look up what it needs and submit the retail prices that beat it, with code pricing every pick and checking the submit before anything is kept. A LangGraph `interrupt()` pauses the pipeline for approval before any pick is recorded, and you can operate that pause yourself at [/demo](https://fairline.coreystevens.dev/demo). Nothing here places a wager, because no bet-slip or bookmaker-submission code exists in the repo: what it keeps is a track record, not a trading history.
 
 Each pick is signed by the agent that produced it, and those agents are graded on closing line value: did the price beat where the market finished, rather than did the bet win. That is the harder standard, and the one that separates edge from luck.
 
@@ -20,7 +20,7 @@ Retail sports bettors lose because they bet off public lines that already carry 
 
 ## Solution
 
-The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, filter picks by a minimum edge threshold, then call Claude with a forced `submit_picks` tool to generate structured pick candidates. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
+The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, then run Claude in a bounded tool loop: it chooses which prices, line histories and sim scenarios to look up, and code checks the `submit_picks` call, bouncing it back with the reason when a game, market or side does not exist or when a percentage or signed American price it cites appears in neither the brief nor a tool result. Once a submit is accepted, `build_candidates` prices each pick from the book prices and drops any whose edge at the best retail price is under 2%. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
 
 ---
 
@@ -39,8 +39,11 @@ flowchart TD
     S --> E
     G1 --> E
     E --> F[sim_agent]
-    F --> G[pick_agent: Claude forced submit_picks tool call]
-    G --> H{hitl_review: LangGraph interrupt}
+    F --> G[pick_agent: Claude tool loop]
+    G -->|tool calls| T[pick_tools: price_check, line_history, simulate]
+    T -->|results, or a rejected submit| G
+    T -->|submit_picks accepted| H{hitl_review: LangGraph interrupt}
+    G -->|error, or nothing to price| H
     H --> I[User reviews candidates via GET /api/runs/id]
     I --> J[POST /api/runs/id/approve]
     J --> K[validate_agent: record CLV baseline]
@@ -59,8 +62,14 @@ flowchart TD
 | pybaseball | Per-game MLB batter stats for the matchup splits engine; scrapes Baseball Reference, Baseball Savant, and FanGraphs directly | None (unofficial, unauthenticated) |
 | NHL official API | Per-game NHL skater stats (schedule + boxscore) for the matchup splits engine | None (official, unauthenticated) |
 | nba_api (stats.nba.com) | Per-game NBA player stats (bulk `LeagueGameLog`) for the matchup splits engine | None (unofficial, unauthenticated); stats.nba.com blocks most cloud/datacenter IPs, see below |
-| Anthropic Claude | Pick generation with forced `submit_picks` tool call | `ANTHROPIC_API_KEY` |
+| Anthropic Claude | Pick generation: tool use with `tool_choice` auto and strict tool schemas | `ANTHROPIC_API_KEY` |
 | Stripe | Subscription lifecycle webhooks, which set `is_pro` (see Known Limitations) | `STRIPE_WEBHOOK_SECRET` |
+
+---
+
+## Which step is agentic
+
+Only the pick step. Odds, weather, injuries, stats, trends and the sim are a fixed pipeline: the weather, injury, stats and signal nodes fan out in parallel, an odds error ends the run, and nothing about the slate changes which nodes run. The steam and matchup sources on the leaderboard are rule-based scanners. Inside `pick_agent`, Claude decides which games and markets to look up and when it has enough to submit, and the turn cap ends a loop that never submits.
 
 ---
 
@@ -69,7 +78,7 @@ flowchart TD
 | Layer | Technology | Why |
 |---|---|---|
 | Agent orchestration | LangGraph 1.x | Stateful graph with first-class `interrupt()` for HITL; checkpointer is `MemorySaver`, so the pause itself does not survive a restart |
-| LLM | Anthropic Claude (forced tool call) | Forced tool use (`submit_picks`) guarantees structured output; no output parsing |
+| LLM | Anthropic Claude (tool loop) | Claude picks its own lookups across at most 6 turns and 8 calls per turn; strict tool schemas keep every call structured, and code checks the submit instead of trusting it |
 | Odds data | The Odds API v4 | Single endpoint returns Pinnacle + 40 retail books in one call; 500 free req/month is enough for a daily picks run |
 | Sharp-line math | `american_to_prob` + `remove_vig` | Converting American odds to implied probability then normalizing removes the bookmaker overround in O(n) |
 | API | FastAPI | Async lifespan manages shared httpx client and graph instance |
@@ -432,13 +441,16 @@ python -m eval --out eval/report.json
 
 1. **Off-season returns empty.** The Odds API returns no NFL games May through July. The `/api/runs` endpoint returns an empty `candidates` list rather than an error, which is correct but may confuse first-time callers.
 2. **Closing line is a near-kickoff snapshot, not the true close.** The free Odds API tier has no historical endpoint, so `python -m fairline settle` records whatever Pinnacle shows when it runs. If the job does not run inside its window before kickoff, `clv` stays `null` for those picks; there is no backfill. Line movement in the final seconds before kickoff is also invisible to a snapshot taken minutes earlier.
-3. **MemorySaver everywhere, including production.** Run status and ownership live in the `runs` table and survive restarts. Graph state, meaning candidates awaiting approval, does not: `api/main.py` passes no checkpointer, so `graph.py` falls through to `MemorySaver` in every environment. `langgraph-checkpoint-postgres` is not a dependency, so `PostgresSaver` cannot currently be imported at all. Wiring it in is a one-line change in the caller plus that dependency.
+3. **MemorySaver everywhere, including production.** Run status and ownership live in the `runs` table and survive restarts. Graph state, meaning candidates awaiting approval, does not: `api/main.py` passes no checkpointer, so `graph.py` falls through to `MemorySaver` in every environment. `langgraph-checkpoint-postgres` is not a dependency, so `PostgresSaver` cannot currently be imported at all. The same checkpointer holds the pick loop's transcript, so a restart mid-loop loses the conversation as well as the pending approval. Wiring it in is a one-line change in the caller plus that dependency.
 4. **A Pro subscription grants `is_pro` and nothing reads it.** The Stripe webhook verifies the signature and is idempotent on event id, and it does set the flag on the user row, but no route or agent checks it. The Pro tier gates nothing today.
 5. **The spend cap's ledger is in-process, so N replicas can spend N times the budget.** `generation_cap` is a module-level `CostCap` holding its history in memory. One container is one budget; two containers are two. Nothing persists it across restarts either, so a crash loop resets the month's spend to zero. The absolute per-call ceiling is what actually bounds the damage in those cases.
-6. **The pre-call estimate counts four characters per token.** Asking the API to count tokens properly costs a request of its own, on the path whose whole job is to avoid unnecessary requests. The estimate also assumes the model fills `max_tokens` when a typical answer uses about a quarter of that, so it reads high by design. That gap is why the rolling-median multiplier is 8 and not the 3 used elsewhere: measured on a real slate, a worst-case estimate judged against a median of real completions looks like a 4.5x anomaly every time, and at 3 the agent refuses from its sixth run on with nothing in the logs to explain why.
+6. **The pre-call estimate counts four characters per token.** It now prices the whole request, tool definitions and the growing transcript included, on every turn of the loop. Asking the API to count tokens properly costs a request of its own, on the path whose whole job is to avoid unnecessary requests. The estimate also assumes the model fills `max_tokens` when a typical answer uses about a quarter of that, so it reads high by design. That gap is why the rolling-median multiplier is 8 and not the 3 used elsewhere: measured on a real slate, a worst-case estimate judged against a median of real completions looks like a 4.5x anomaly every time, and at 3 the agent refuses from its sixth run on with nothing in the logs to explain why.
 
 7. **`bet_slips` is declared in the state and nothing fills it.** `FairlineState` carries a `list[BetSlip]`, `routes.py` initialises it to `[]`, and no node writes or reads it. There is no bet-slip stage and no code that submits anything to a book, which is why the pipeline ends at `validate_agent`. The README used to draw "Bet slips prepared" as a node and describe the gate as guarding it. The type stays because it is on the checkpoint allowlist and costs nothing there, but treat it as a placeholder rather than a feature.
 
-Another 28 are written up in [docs/known-limitations.md](docs/known-limitations.md),
+8. **There is no evidence yet that the loop picks better than the single call it replaced.** Production runs no model and the record page is seeded, so no graded pick came out of the loop. The recorded run shows the loop completing, nothing about whether its picks are better. Closing line value over real runs would settle it, and that data does not exist yet.
+9. **The figure check traces percentages and signed American prices, nothing else.** The submit check matches each percentage and each three-digit-or-longer signed price in a rationale and its risk flags against the brief and the tool results. Records, rest days, times and every directional or narrative claim pass untraced. In the committed recording's Buffalo pick, the rationale reads Pinnacle's move from +125 to +115 as sharp action on Buffalo, while one of its risk flags reads the same move as a line moving against Buffalo, and both pass. The same rationale says "KC is 3-2 on shorter rest" when the brief gives Kansas City 7 days of rest to Buffalo's 4, and that passes too. A figure traces if it appears anywhere in the brief or a tool result, for any game, and a percentage's sign is not compared.
+
+Another 31 are written up in [docs/known-limitations.md](docs/known-limitations.md),
 mostly per-sport data-source caveats. They are real and they are listed; they just
 are not what you need to decide whether this thing works.
