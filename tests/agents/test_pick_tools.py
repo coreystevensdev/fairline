@@ -212,6 +212,18 @@ async def test_line_history_says_what_it_does_not_have(session_factory):
     assert "sharp pinnacle no-vig: not available" in (await line_history(H2H, session_factory, "game-1", "h2h"))[0]
 
 
+async def test_line_history_needs_both_sharp_sides_at_the_first_poll(session_factory):
+    async with session_factory() as session:
+        session.add_all([
+            _snap("Kansas City Chiefs", -140, None, NOW - timedelta(hours=2), market="h2h"),
+            _snap("Kansas City Chiefs", -130, None, NOW, market="h2h"),
+            _snap("Las Vegas Raiders", 115, None, NOW, market="h2h"),
+        ])
+        await session.commit()
+    text, _ = await line_history(H2H, session_factory, "game-1", "h2h")
+    assert "sharp pinnacle no-vig: not available" in text
+
+
 async def test_line_history_checks_the_game_and_market(session_factory):
     assert (await line_history(_state(), session_factory, "nope", "totals"))[1] is True
     assert (await line_history(_state(), session_factory, "game-1", "h2h"))[1] is True
