@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 
+import anthropic
+import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -180,6 +182,39 @@ async def test_a_failed_run_is_still_recorded(session_factory, monkeypatch):
     assert broke["messages"] == []
     assert broke["tool_names"] == refused["tool_names"]
     assert broke["attempt"] == 2
+
+
+async def test_an_api_error_keeps_the_turns_already_paid_for(session_factory, monkeypatch):
+    scripted = ScriptedModel(message(tool_use("price_check", {"game_id": KC_BUF, "market": "h2h"})))
+
+    def drops_on_turn_two(request):
+        if scripted.requests:
+            raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.invalid"))
+        return scripted(request)
+
+    monkeypatch.setattr(pick, "_call_model", drops_on_turn_two)
+
+    cut_short = await record_run(session_factory)
+
+    assert "APIConnectionError" in cut_short["error"]
+    assert "turn 2" in cut_short["error"]
+    assert [m["role"] for m in cut_short["messages"]] == ["user", "assistant", "user"]
+    assert cut_short["cost_usd"] > 0
+    assert cut_short["attempt"] == 1
+
+    again = await record_run(session_factory, previous=cut_short)
+    assert again["attempt"] == 2
+
+
+async def test_an_older_recording_without_an_attempt_restarts_the_count(session_factory, monkeypatch):
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(message(tool_use("submit_picks", PASS))))
+    first = await record_run(session_factory)
+
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(message(tool_use("submit_picks", PASS))))
+    assert (await record_run(session_factory, previous={"fingerprint": first["fingerprint"]}))["attempt"] == 1
+
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(message(tool_use("submit_picks", PASS))))
+    assert (await record_run(session_factory, previous={"attempt": 3}))["attempt"] == 1
 
 
 async def test_record_demo_writes_the_file_and_fails_on_an_error(tmp_path, monkeypatch):

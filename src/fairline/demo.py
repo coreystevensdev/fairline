@@ -31,6 +31,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import anthropic
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command
@@ -415,17 +416,22 @@ async def record_run(session_factory, previous: dict | None = None) -> dict:
             default=str,
         ).encode()
     ).hexdigest()
-    attempt = previous["attempt"] + 1 if previous and previous["fingerprint"] == fingerprint else 1
+    attempt = previous.get("attempt", 0) + 1 if previous and previous.get("fingerprint") == fingerprint else 1
 
     spent_before = cost.generation_cap.monthly_spend
     # The graph's loop, minus the graph: each node returns the whole transcript and the last value wins.
-    while True:
-        state.update(await pick_agent(state, session_factory))
-        if _route_after_pick_agent(state) != "pick_tools":
-            break
-        state.update(await pick_tools(state, session_factory))
-        if _route_after_pick_tools(state) != "pick_agent":
-            break
+    try:
+        while True:
+            state.update(await pick_agent(state, session_factory))
+            if _route_after_pick_agent(state) != "pick_tools":
+                break
+            state.update(await pick_tools(state, session_factory))
+            if _route_after_pick_tools(state) != "pick_agent":
+                break
+    except anthropic.APIError as exc:
+        # the turns before this one are already paid for, so keep them and count the attempt
+        turn = state.get("pick_turns", 0) + 1
+        state["error"] = f"the model call failed on turn {turn}: {type(exc).__name__}: {' '.join(str(exc).split())}"
 
     return {
         "recorded_at": datetime.now(timezone.utc).isoformat(),
