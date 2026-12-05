@@ -302,16 +302,9 @@ def rest_lambda_adjustment(sport: str, ctx: dict) -> float:
 
 def _market_points(game: GameSnapshot, market: str) -> dict[str, float]:
     """Sharp-book point per outcome name for one market, if present."""
-    from fairline.agents.odds import best_sharp_book
+    from fairline.agents.odds import best_sharp_book, book_points
 
-    book = best_sharp_book(game)
-    if book is None:
-        return {}
-    bm = next((b for b in game.bookmakers if b.key == book), None)
-    mkt = next((m for m in bm.markets if m.key == market), None) if bm else None
-    if mkt is None:
-        return {}
-    return {o.name: o.point for o in mkt.outcomes if o.point is not None}
+    return book_points(game, market, best_sharp_book(game))
 
 
 async def sim_agent(state: FairlineState, session_factory=None) -> dict:

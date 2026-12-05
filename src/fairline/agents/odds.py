@@ -44,6 +44,14 @@ def best_sharp_book(game: GameSnapshot) -> str | None:
     return None
 
 
+def book_points(game: GameSnapshot, market: str, book: str | None) -> dict[str, float]:
+    bm = next((b for b in game.bookmakers if b.key == book), None)
+    mkt = next((m for m in bm.markets if m.key == market), None) if bm else None
+    if mkt is None:
+        return {}
+    return {o.name: o.point for o in mkt.outcomes if o.point is not None}
+
+
 def _derive_fair_line(game: GameSnapshot, market_key: str, source_book: str) -> FairLine | None:
     bm = next((b for b in game.bookmakers if b.key == source_book), None)
     if not bm:
