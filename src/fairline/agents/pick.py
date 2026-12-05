@@ -57,6 +57,9 @@ _CLOSING = (
     "and name each pick's side exactly as price_check prints it, inside the quotes.\n"
     "Any percentage or American price you quote in a rationale or risk flag has to appear in this brief "
     "or in a tool result, or the submit is rejected.\n"
+    "No betting-split data exists here: nothing in this brief or the tools counts tickets or money by side, "
+    "so a rationale or risk flag can say a line moved but not who bet it. "
+    '"Sharp" here means the reference book, not sharp bettors.\n'
     "Call submit_picks once with all your picks. An empty list passes on the slate."
 )
 
