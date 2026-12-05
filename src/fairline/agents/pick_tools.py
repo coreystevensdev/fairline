@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from fairline.agents.pick import build_candidates
+import math
+
+from fairline.agents.odds import best_sharp_book, book_points
+from fairline.agents.pick import _MIN_EDGE_PCT, _side_sim_probability, build_candidates, price_side
 from fairline.figures import untraced_figures
-from fairline.state import FairlineState, PickCandidate
+from fairline.sim import SCENARIOS
+from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate
+from fairline.steam import market_history
 
 CONFIDENCES = ("high", "medium", "low")
 
@@ -59,3 +64,126 @@ def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCand
     if errors:
         return [], errors
     return build_candidates(state, state["games"], state["fair_lines"], picks), []
+
+
+SIM_MARKETS = ("h2h", "spreads", "totals")
+
+
+def _find_game(state: FairlineState, game_id: str) -> tuple[GameSnapshot | None, str]:
+    game = next((g for g in state["games"] if g.game_id == game_id), None)
+    if game is None:
+        slate = ", ".join(f"{g.game_id} ({g.away_team} @ {g.home_team})" for g in state["games"])
+        return None, f'unknown game_id "{game_id}". Games on this slate: {slate}'
+    return game, ""
+
+
+def _find_line(state: FairlineState, game_id: str, market: str) -> tuple[FairLine | None, str]:
+    lines = [fl for fl in state["fair_lines"] if fl.game_id == game_id]
+    line = next((fl for fl in lines if fl.market == market), None)
+    if line is None:
+        names = ", ".join(fl.market for fl in lines) or "none"
+        return None, f"no {market} line for {game_id}. Markets with a fair line: {names}"
+    return line, ""
+
+
+def _point_text(market: str, point: float | None) -> str:
+    if point is None:
+        return ""
+    return f"{point:+g}" if market == "spreads" else f"{point:g}"
+
+
+def price_check(state: FairlineState, game_id: str, market: str) -> tuple[str, bool]:
+    game, error = _find_game(state, game_id)
+    if game is None:
+        return error, True
+    fl, error = _find_line(state, game_id, market)
+    if fl is None:
+        return error, True
+
+    out = [f"{game.away_team} @ {game.home_team}, {market}, sharp book {fl.source_book}"]
+    for idx in range(len(fl.outcomes)):
+        side = price_side(game, fl, idx, state["sim_lines"])
+        at = f" at {_point_text(market, side.point)}" if side.point is not None else ""
+        sim = "none" if side.sim_prob is None else f"{side.sim_prob:.1%}"
+        text = (
+            f'side "{side.outcome}"{at}: sharp {side.sharp_prob:.1%}, sim {sim}, '
+            f"blended {side.blended_prob:.1%}"
+        )
+        if side.price is None:
+            text += f" | no retail book prices this side{at}"
+        else:
+            floor = "clears" if side.clears_floor else "below"
+            text += (
+                f" | best retail {side.book} {side.price:+d}, implied {side.implied_prob:.1%}"
+                f" | edge {side.edge:+.1%}, EV {side.ev:+.1%} | {floor} the {_MIN_EDGE_PCT:.0%} floor"
+            )
+        out.append(text)
+    return "\n".join(out), False
+
+
+async def line_history(
+    state: FairlineState, session_factory, game_id: str, market: str
+) -> tuple[str, bool]:
+    game, error = _find_game(state, game_id)
+    if game is None:
+        return error, True
+    fl, error = _find_line(state, game_id, market)
+    if fl is None:
+        return error, True
+
+    history = await market_history(session_factory, game_id, market, fl.source_book)
+    if not history.sides:
+        return f"no line snapshots for {market} on {game_id}", False
+
+    out = []
+    for s in history.sides:
+        first = f"{_point_text(market, s.first_point)} {s.first_price:+d}".strip()
+        last = f"{_point_text(market, s.last_point)} {s.last_price:+d}".strip()
+        hours, minutes = divmod(int((s.last_at - s.first_at).total_seconds()) // 60, 60)
+        out.append(
+            f'{s.book} "{s.outcome}": {first} -> {last}, low {s.low_price:+d}, '
+            f"high {s.high_price:+d}, {s.snapshots} snapshots over {hours}h {minutes}m"
+        )
+    shared = sorted(history.sharp_open.keys() & history.sharp_now.keys())
+    moves = ", ".join(
+        f'"{o}" {history.sharp_open[o]:.1%} -> {history.sharp_now[o]:.1%}' for o in shared
+    )
+    out.append(f"sharp {fl.source_book} no-vig: {moves or 'not available'}")
+    return "\n".join(out), False
+
+
+def _sim_label(game: GameSnapshot, market: str) -> str:
+    if market == "h2h":
+        return "home win"
+    points = book_points(game, market, best_sharp_book(game))
+    if market == "spreads":
+        return f"home cover at {points[game.home_team]:+g}"
+    return f"over {points['Over']:g}"
+
+
+def simulate(state: FairlineState, game_id: str, scenario: str) -> tuple[str, bool]:
+    game, error = _find_game(state, game_id)
+    if game is None:
+        return error, True
+    if scenario not in SCENARIOS:
+        return f'unknown scenario "{scenario}". Scenarios: {", ".join(SCENARIOS)}', True
+    scenarios = state.get("sim_scenarios", {}).get(game_id)
+    if not scenarios:
+        return f"no sim for {game_id}", False
+
+    base = scenarios["as_reported"]
+    probs = scenarios[scenario]
+    markets = sorted(probs, key=SIM_MARKETS.index)
+    parts, flags = [], []
+    for n, market in enumerate(markets):
+        # round before the sign so a rounding-error negative never prints as -0.0
+        change = round((probs[market] - base[market]) * 100, 1) + 0.0
+        vs = " vs as_reported" if n == 0 else ""
+        parts.append(f"{_sim_label(game, market)} {probs[market]:.1%} ({change:+.1f} pp{vs})")
+
+        sides = ["Over", "Under"] if market == "totals" else [game.home_team, game.away_team]
+        caller = _side_sim_probability(state["sim_lines"], game, market, sides, 0)
+        if caller is not None and not math.isclose(caller, base[market]):
+            flags.append(f" | pricing uses a caller-supplied sim of {caller:.1%} for {market}")
+    head = f"{game.away_team} @ {game.home_team}, {scenario}: "
+    return head + " | ".join(parts) + "".join(flags), False
