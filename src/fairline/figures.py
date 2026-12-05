@@ -7,6 +7,7 @@ import re
 _PERCENT = re.compile(r"(?<![\w.])([-+]?\d+(?:\.\d+)?)\s?(?:%|percent(?:age(?:[\s-]points?)?)?\b|pct\b|pp\b)")
 _PRICE = re.compile(r"(?<![\w.])([-+]\d{3,})(?!\d|\.\d|%)")
 _PROBABILITY = re.compile(r"(?<![\w.])[-+]?0?\.\d+")  # sources only, read as value * 100
+_MINUS_SIGNS = str.maketrans(dict.fromkeys("\u2212\u2012\u2013\ufe63\uff0d", "-"))
 
 
 def _decimals(number: str) -> int:
@@ -14,7 +15,8 @@ def _decimals(number: str) -> int:
 
 
 def untraced_figures(cited: str, sources: list[str]) -> list[str]:
-    text = "\n".join(sources)
+    cited = cited.translate(_MINUS_SIGNS)
+    text = " | ".join(sources).translate(_MINUS_SIGNS)
     source_percents = [abs(float(m.group(1))) for m in _PERCENT.finditer(text)]
     source_percents += [abs(float(m.group(0))) * 100 for m in _PROBABILITY.finditer(text)]
     source_prices = {m.group(1) for m in _PRICE.finditer(text)}
