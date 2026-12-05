@@ -18,6 +18,8 @@ from fairline.agents import pick
 from fairline.state import FairLine, GameSnapshot
 from tests.fake_claude import ScriptedModel, message, text, tool_use
 
+pytestmark = pytest.mark.usefixtures("fresh_cap")
+
 GAME = GameSnapshot(
     game_id="game-1",
     sport="americanfootball_nfl",
@@ -37,11 +39,6 @@ FAIR = FairLine(
 
 def _state():
     return {"games": [GAME], "fair_lines": [FAIR]}
-
-
-@pytest.fixture(autouse=True)
-def fresh_cap(monkeypatch):
-    monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=1.00))
 
 
 def _turn(**usage):

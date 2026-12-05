@@ -87,6 +87,7 @@ async def _run_loop(model: ScriptedModel, monkeypatch, thread_id: str, session_f
     return await graph.aget_state(cfg)
 
 
+@pytest.mark.usefixtures("fresh_cap")
 class TestPickLoop:
     @pytest.mark.asyncio
     async def test_the_loop_reaches_the_gate_after_an_accepted_submit(self, monkeypatch):

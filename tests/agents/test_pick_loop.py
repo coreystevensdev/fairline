@@ -10,6 +10,8 @@ from tests.agents.test_pick import _over, _totals_fl, _totals_game
 from tests.fake_claude import ScriptedModel, message, text, tool_use
 from tests.test_steam import NOW, _snap
 
+pytestmark = pytest.mark.usefixtures("fresh_cap")
+
 
 def test_every_tool_is_offered_with_history_and_scenarios():
     state = {"sim_scenarios": {"game-1": {"as_reported": {"h2h": 0.6}}}}
