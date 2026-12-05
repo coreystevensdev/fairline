@@ -102,7 +102,7 @@ SUBMIT_PICKS_TOOL = {
                 "items": _closed(
                     {
                         **_GAME_AND_MARKET,
-                        "selection": {"type": "string"},
+                        "side": {"type": "string"},
                         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                         "rationale": {"type": "string"},
                         "risk_flags": {"type": "array", "items": {"type": "string"}},
@@ -363,7 +363,7 @@ def build_candidates(
 ) -> list[PickCandidate]:
     """Price the model's selections.
 
-    Claude chooses the game, market and selection and writes the rationale.
+    Claude chooses the game, market and side and writes the rationale.
     Every number here is computed from the book prices instead: the no-vig
     sharp probability, the simulation blend, the implied probability of the
     retail price, and the edge and EV that follow, including the minimum-edge
@@ -379,16 +379,16 @@ def build_candidates(
     for rp in raw_picks:
         game_id = rp.get("game_id", "")
         market = rp.get("market", "")
-        selection = rp.get("selection", "")
+        side_name = rp.get("side", "")
 
         game = game_map.get(game_id)
         fl = fair_map.get((game_id, market))
         if not game or not fl:
             continue
 
-        idx = next((i for i, o in enumerate(fl.outcomes) if selection.startswith(o) or o in selection), None)
-        if idx is None:
+        if side_name not in fl.outcomes:
             continue
+        idx = fl.outcomes.index(side_name)
         side = price_side(game, fl, idx, state.get("sim_lines", []))
         if not side.clears_floor:
             if side.edge is None:

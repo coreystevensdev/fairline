@@ -73,7 +73,7 @@ def test_the_edge_floor_drops_a_selection_the_model_asked_for(client):
     assert len(kept) == 2
     assert len(dropped) == 1
     # Not merely thin: the best retail price implies more than the no-vig line.
-    assert dropped[0]["selection"] == "Seattle Seahawks"
+    assert dropped[0]["side"] == "Seattle Seahawks"
 
 
 def test_the_refused_selection_is_shown_with_its_reason(client):

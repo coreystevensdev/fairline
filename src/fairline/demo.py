@@ -144,7 +144,7 @@ DEMO_SELECTIONS: list[dict] = [
     {
         "game_id": "demo-nfl-kc-buf",
         "market": "h2h",
-        "selection": "Buffalo Bills",
+        "side": "Buffalo Bills",
         "confidence": "medium",
         "rationale": "FanDuel is slower than the sharp book here and still has the Bills at +140.",
         "risk_flags": ["short rest for Buffalo"],
@@ -152,7 +152,7 @@ DEMO_SELECTIONS: list[dict] = [
     {
         "game_id": "demo-nfl-dal-phi",
         "market": "h2h",
-        "selection": "Dallas Cowboys",
+        "side": "Dallas Cowboys",
         "confidence": "low",
         "rationale": "Dallas is a coin flip on the no-vig line and DraftKings is paying +135 for it.",
         "risk_flags": [],
@@ -160,7 +160,7 @@ DEMO_SELECTIONS: list[dict] = [
     {
         "game_id": "demo-nfl-sea-sf",
         "market": "h2h",
-        "selection": "Seattle Seahawks",
+        "side": "Seattle Seahawks",
         "confidence": "low",
         "rationale": "Seattle at home off a bye, and the retail price looks generous.",
         "risk_flags": ["divisional game"],
@@ -180,8 +180,7 @@ def priced_selections() -> tuple[list, list]:
     state: FairlineState = {"games": games, "fair_lines": fair_lines, "sim_lines": []}  # type: ignore[typeddict-item]
 
     candidates = build_candidates(state, games, fair_lines, DEMO_SELECTIONS)
-    kept = {(c.game_id, c.selection) for c in candidates}
-    dropped = [s for s in DEMO_SELECTIONS if (s["game_id"], s["selection"]) not in kept]
+    dropped = [s for s in DEMO_SELECTIONS if not build_candidates(state, games, fair_lines, [s])]
     return candidates, dropped
 
 

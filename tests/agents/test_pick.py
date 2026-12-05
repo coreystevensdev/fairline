@@ -259,8 +259,8 @@ def _totals_fl():
                     fair_probs=[0.5, 0.5], source_book="pinnacle")
 
 
-def _pick(selection, market="totals"):
-    return {"game_id": "game-1", "market": market, "selection": selection,
+def _pick(side, market="totals"):
+    return {"game_id": "game-1", "market": market, "side": side,
             "confidence": "low", "rationale": "r"}
 
 
@@ -268,11 +268,11 @@ class TestPricedAtTheSharpPoint:
     def test_a_better_price_at_another_point_does_not_count(self):
         """FanDuel's +110 is on 46.5, so the side prices at DraftKings' -110 on the sharp 44.5 and misses the floor."""
         game = _totals_game(_over(-110, 44.5), _over(110, 46.5, book="fanduel"))
-        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over")]) == []
 
-    def test_the_label_carries_the_point_that_was_priced(self):
+    def test_the_label_is_written_from_the_sharp_point(self):
         game = _totals_game(_over(110, 44.5))
-        [cand] = build_candidates({}, [game], [_totals_fl()], [_pick("Over 46.5")])
+        [cand] = build_candidates({}, [game], [_totals_fl()], [_pick("Over")])
         assert (cand.selection, cand.best_book, cand.best_price) == ("Over 44.5", "draftkings", 110)
         assert cand.edge_pct == pytest.approx(0.02381, abs=1e-5)
         assert cand.ev_pct == pytest.approx(0.05)
@@ -283,12 +283,12 @@ class TestPricedAtTheSharpPoint:
         test_a_retail_quote_with_no_point_is_not_a_price_either is the one that pins the fail-closed rule.
         """
         game = _retail_game([_over(120, 44.5)])
-        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over")]) == []
 
     def test_a_retail_quote_with_no_point_is_not_a_price_either(self):
         """None equals None in the point match, so only the fail-closed rule keeps this side unpriced."""
         game = _retail_game([_over(120, None)])
-        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over")]) == []
 
     def test_a_moneyline_prices_with_no_point_anywhere(self):
         game = _retail_game([BookmakerOdds(key="draftkings", title="DK", markets=[MarketOdds(key="h2h", outcomes=[
@@ -398,7 +398,7 @@ class TestBuildPromptSections:
 
 class TestBuildCandidatesSkips:
     def test_a_pick_naming_an_unknown_game_is_dropped(self):
-        picks = [{"game_id": "nope", "market": "spreads", "selection": "Kansas City Chiefs"}]
+        picks = [{"game_id": "nope", "market": "spreads", "side": "Kansas City Chiefs"}]
 
         assert build_candidates({}, [GAME], [_fl()], picks) == []
 
@@ -406,17 +406,22 @@ class TestBuildCandidatesSkips:
         """game and fl are looked up separately, and this is the case that tells
         the two halves of the guard apart: the fair line exists but the snapshot
         it refers to is not in this run."""
-        picks = [{"game_id": "ghost", "market": "spreads", "selection": "Kansas City Chiefs"}]
+        picks = [{"game_id": "ghost", "market": "spreads", "side": "Kansas City Chiefs"}]
 
         assert build_candidates({}, [GAME], [_fl(game_id="ghost")], picks) == []
 
     def test_a_pick_naming_a_market_with_no_fair_line_is_dropped(self):
-        picks = [{"game_id": "game-1", "market": "totals", "selection": "Over 47.5"}]
+        picks = [{"game_id": "game-1", "market": "totals", "side": "Over"}]
 
         assert build_candidates({}, [GAME], [_fl()], picks) == []
 
+    def test_a_side_that_only_starts_with_an_outcome_is_dropped(self):
+        game = _totals_game(_over(110, 44.5))
+        raw = [{"game_id": "game-1", "market": "totals", "side": "Over 44.5", "confidence": "low", "rationale": "r"}]
+        assert build_candidates({"sim_lines": []}, [game], [_totals_fl()], raw) == []
+
     def test_a_selection_matching_no_outcome_is_dropped(self):
-        picks = [{"game_id": "game-1", "market": "spreads", "selection": "Denver Broncos"}]
+        picks = [{"game_id": "game-1", "market": "spreads", "side": "Denver Broncos"}]
 
         assert build_candidates({}, [GAME], [_fl()], picks) == []
 
@@ -426,7 +431,7 @@ class TestBuildCandidatesSkips:
             {
                 "game_id": "game-1",
                 "market": "spreads",
-                "selection": "Kansas City Chiefs",
+                "side": "Kansas City Chiefs",
                 "best_book": "betmgm",
                 "best_price": 120,
             }
@@ -436,7 +441,7 @@ class TestBuildCandidatesSkips:
 
     def test_a_side_no_retail_book_prices_is_dropped(self):
         """A side nobody deals at the sharp point is not a pick."""
-        picks = [{"game_id": "game-1", "market": "spreads", "selection": "Kansas City Chiefs"}]
+        picks = [{"game_id": "game-1", "market": "spreads", "side": "Kansas City Chiefs"}]
 
         assert build_candidates({}, [_retail_game([PINNACLE_SPREADS])], [_fl()], picks) == []
 
