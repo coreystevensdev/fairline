@@ -29,6 +29,7 @@ from fairline.demo import (
     demo_snapshots,
     load_demo_history,
     record_run,
+    submitted_picks,
 )
 from fairline.injuries import injury_margin_adjustment
 from fairline.sim import SCENARIOS
@@ -79,6 +80,17 @@ async def _replay(rec: dict, session_factory) -> list[str]:
         )
         if replayed["pick_messages"][i + 1] != messages[i + 1]:
             stale.append(f"message {i + 1}")
+    accepted = await pick_tools(
+        {
+            **state,
+            "pick_messages": messages,
+            "pick_turns": len(messages) // 2,
+            "pick_tool_names": rec["tool_names"],
+        },
+        session_factory,
+    )
+    if "pick_messages" in accepted or accepted["error"] is not None:
+        stale.append("submit")
     return stale
 
 
@@ -218,13 +230,22 @@ async def test_the_replay_reproduces_every_tool_result(session_factory, monkeypa
 
 
 async def test_the_committed_recording_replays_through_the_current_tools(session_factory):
-    assert await _replay(json.loads(RECORDING_PATH.read_text()), session_factory) == []
+    assert await _replay(json.loads(RECORDING_PATH.read_text(encoding="utf-8")), session_factory) == []
+
+
+async def test_a_recorded_submit_the_gate_would_now_reject_is_stale(session_factory):
+    rec = json.loads(RECORDING_PATH.read_text(encoding="utf-8"))
+    submit = next(b for b in rec["messages"][-1]["content"] if b.get("name") == "submit_picks")
+    submit["input"]["picks"][0]["rationale"] += " Books are hanging +777 on it."
+
+    assert await _replay(rec, session_factory) == ["submit"]
 
 
 def test_the_committed_recording_reached_the_gate():
-    rec = json.loads(RECORDING_PATH.read_text())
+    rec = json.loads(RECORDING_PATH.read_text(encoding="utf-8"))
     submit = next(b for b in rec["messages"][-1]["content"] if b.get("name") == "submit_picks")
     games = demo_games()
     sim_lines = [SimLine.model_validate(s) for s in rec["sim_lines"]]
     assert rec["error"] is None
-    assert build_candidates({"sim_lines": sim_lines}, games, fair_lines_for(games), submit["input"]["picks"])
+    candidates = build_candidates({"sim_lines": sim_lines}, games, fair_lines_for(games), submit["input"]["picks"])
+    assert len(candidates) == len(submitted_picks(rec))
