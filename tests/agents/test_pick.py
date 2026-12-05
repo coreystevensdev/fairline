@@ -8,12 +8,14 @@ import pytest
 from datetime import datetime, timezone
 
 from fairline.agents.pick import (
+    _SUBMIT_PICKS_TOOL,
     _best_retail_price,
     _build_prompt,
     _compute_ev,
     _format_steam,
     _format_team_stats,
     _format_trends,
+    _selection_label,
     _sim_probability,
     build_candidates,
 )
@@ -206,7 +208,7 @@ class TestBestRetailPrice:
             ]),
         ])
 
-        assert _best_retail_price(game, "spreads", "Kansas City Chiefs") == ("fanduel", -105)
+        assert _best_retail_price(game, "spreads", "Kansas City Chiefs", -3.5) == ("fanduel", -105)
 
     def test_returns_none_when_no_retail_book_prices_the_selection(self):
         game = _retail_game([
@@ -217,7 +219,12 @@ class TestBestRetailPrice:
             ]),
         ])
 
-        assert _best_retail_price(game, "spreads", "Kansas City Chiefs") is None
+        assert _best_retail_price(game, "spreads", "Kansas City Chiefs", -3.5) is None
+
+    def test_a_price_at_another_point_is_not_the_best_price(self):
+        game = _retail_game([BookmakerOdds(key="fanduel", title="FD", markets=[MarketOdds(key="spreads", outcomes=[
+            Outcome(name="Kansas City Chiefs", price=100, point=-2.5)])])])
+        assert _best_retail_price(game, "spreads", "Kansas City Chiefs", -3.5) is None
 
 
 def _fl(market="spreads", game_id="game-1") -> FairLine:
@@ -228,6 +235,69 @@ def _fl(market="spreads", game_id="game-1") -> FairLine:
         fair_probs=[0.55, 0.45],
         source_book="pinnacle",
     )
+
+
+PINNACLE_SPREADS = BookmakerOdds(key="pinnacle", title="Pinnacle", markets=[MarketOdds(key="spreads", outcomes=[
+    Outcome(name="Kansas City Chiefs", price=-120, point=-3.5),
+    Outcome(name="Las Vegas Raiders", price=100, point=3.5)])])
+
+
+def _over(price, point, book="draftkings"):
+    return BookmakerOdds(key=book, title=book, markets=[
+        MarketOdds(key="totals", outcomes=[Outcome(name="Over", price=price, point=point)])])
+
+
+def _totals_game(*retail):
+    pinnacle = BookmakerOdds(key="pinnacle", title="Pinnacle", markets=[MarketOdds(key="totals", outcomes=[
+        Outcome(name="Over", price=-105, point=44.5), Outcome(name="Under", price=-105, point=44.5)])])
+    return _retail_game([pinnacle, *retail])
+
+
+def _totals_fl():
+    return FairLine(game_id="game-1", market="totals", outcomes=["Over", "Under"],
+                    fair_probs=[0.5, 0.5], source_book="pinnacle")
+
+
+def _pick(selection, market="totals"):
+    return {"game_id": "game-1", "market": market, "selection": selection,
+            "confidence": "low", "rationale": "r"}
+
+
+class TestPricedAtTheSharpPoint:
+    def test_a_better_price_at_another_point_does_not_count(self):
+        """FanDuel's +110 is on 46.5, so the side prices at DraftKings' -110 on the sharp 44.5 and misses the floor."""
+        game = _totals_game(_over(-110, 44.5), _over(110, 46.5, book="fanduel"))
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+
+    def test_the_label_carries_the_point_that_was_priced(self):
+        game = _totals_game(_over(110, 44.5))
+        [cand] = build_candidates({}, [game], [_totals_fl()], [_pick("Over 46.5")])
+        assert (cand.selection, cand.best_book, cand.best_price) == ("Over 44.5", "draftkings", 110)
+        assert cand.edge_pct == pytest.approx(0.02381, abs=1e-5)
+        assert cand.ev_pct == pytest.approx(0.05)
+
+    def test_a_missing_sharp_point_fails_closed(self):
+        """No sharp book in the snapshot means no point to match, so a retail quote at any point is not a price."""
+        game = _retail_game([_over(120, 44.5)])
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+
+    def test_a_moneyline_prices_with_no_point_anywhere(self):
+        game = _retail_game([BookmakerOdds(key="draftkings", title="DK", markets=[MarketOdds(key="h2h", outcomes=[
+            Outcome(name="Kansas City Chiefs", price=-110), Outcome(name="Las Vegas Raiders", price=-110)])])])
+        [cand] = build_candidates({}, [game], [_fl(market="h2h")], [_pick("Kansas City Chiefs", market="h2h")])
+        assert (cand.selection, cand.best_book, cand.best_price) == ("Kansas City Chiefs", "draftkings", -110)
+
+    def test_spread_labels_are_signed_and_total_labels_are_not(self):
+        assert _selection_label("spreads", "Las Vegas Raiders", 3.5) == "Las Vegas Raiders +3.5"
+        assert _selection_label("totals", "Over", 44.5) == "Over 44.5"
+        assert _selection_label("h2h", "Kansas City Chiefs", None) == "Kansas City Chiefs"
+
+
+def test_the_schema_asks_the_model_for_no_price():
+    item = _SUBMIT_PICKS_TOOL["input_schema"]["properties"]["picks"]["items"]
+    assert {"best_book", "best_price"}.isdisjoint(item["properties"])
+    assert {"best_book", "best_price"}.isdisjoint(item["required"])
+    assert "analyst_notes" not in _SUBMIT_PICKS_TOOL["input_schema"]["properties"]
 
 
 class TestBuildPromptSections:
@@ -312,10 +382,8 @@ class TestBuildCandidatesSkips:
 
         assert build_candidates({}, [GAME], [_fl()], picks) == []
 
-    def test_falls_back_to_the_models_price_when_no_retail_book_has_one(self):
-        """No retail price on the board, so the only number available is the one
-        the model reported. Worth pinning because it is the single place a
-        figure in the output did not come from a book this code read."""
+    def test_a_price_the_model_typed_is_never_used(self):
+        """The model's numbers are not prices."""
         picks = [
             {
                 "game_id": "game-1",
@@ -326,18 +394,13 @@ class TestBuildCandidatesSkips:
             }
         ]
 
-        candidates = build_candidates({}, [GAME], [_fl()], picks)
+        assert build_candidates({}, [_retail_game([PINNACLE_SPREADS])], [_fl()], picks) == []
 
-        assert len(candidates) == 1
-        assert (candidates[0].best_book, candidates[0].best_price) == ("betmgm", 120)
-
-    def test_the_fallback_price_defaults_to_minus_110(self):
+    def test_a_side_no_retail_book_prices_is_dropped(self):
+        """A side nobody deals at the sharp point is not a pick."""
         picks = [{"game_id": "game-1", "market": "spreads", "selection": "Kansas City Chiefs"}]
 
-        candidates = build_candidates({}, [GAME], [_fl()], picks)
-
-        assert len(candidates) == 1
-        assert candidates[0].best_price == -110
+        assert build_candidates({}, [_retail_game([PINNACLE_SPREADS])], [_fl()], picks) == []
 
 
 def test_a_bad_sim_weight_env_var_falls_back_to_the_default():
