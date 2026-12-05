@@ -385,9 +385,10 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
     """Compute model probabilities for the slate from stored results.
 
     Caller-supplied sim lines keep the last word: the model only fills
-    game/market combinations the request left empty. NFL only for now; other
-    sports pass through untouched (their margin distributions need different
-    families, per the design doc).
+    game/market combinations the request left empty. Also fills sim_scenarios,
+    the per-game what-if runs the pick agent's simulate tool reads. NFL only
+    for now; other sports pass through untouched (their margin distributions
+    need different families, per the design doc).
     """
     caller_lines: list[SimLine] = list(state.get("sim_lines", []))
     games = state.get("games", [])

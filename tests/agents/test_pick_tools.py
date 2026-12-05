@@ -15,6 +15,7 @@ from fairline.agents.pick_tools import (
     check_submit,
     line_history,
     pick_tools,
+    _run_call,
     pick_trail,
     price_check,
     simulate,
@@ -365,3 +366,8 @@ async def test_a_figure_from_a_rejected_submit_is_not_a_source():
     out = await pick_tools(again)
     assert "candidates" not in out
     assert "cites 3.1%" in out["pick_messages"][-1]["content"][0]["content"]
+
+
+async def test_a_tool_with_no_executor_is_not_answered_as_simulate():
+    with pytest.raises(KeyError):
+        await _run_call({"games": []}, None, "price_checks", {"game_id": "game-1"})

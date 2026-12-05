@@ -1,9 +1,10 @@
 """PickAgent node.
 
 Claude works the slate over several turns, checking prices through tools, and
-ends by calling `submit_picks`. pick_tools answers each turn. Blends the sharp fair probability with any simulation
-adjustment and computes edge vs. the best retail price quoted at the sharp
-book's point.
+ends by calling `submit_picks`. pick_tools answers each turn. Once a submit is
+accepted, build_candidates blends the sharp fair probability with any
+simulation adjustment and computes edge vs. the best retail price quoted at
+the sharp book's point.
 
 Claude sees: game metadata, fair lines, and whatever the research nodes left on
 the state: team_trends, game_weather, team_injuries, team_stats, steam_signal.

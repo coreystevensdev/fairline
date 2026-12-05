@@ -230,11 +230,13 @@ SECOND_SUBMIT = "Not run: one submit_picks per turn, and an earlier one in this 
 
 async def _run_call(state: FairlineState, session_factory, name: str, args: dict) -> tuple[str, bool]:
     game_id = args.get("game_id", "")
-    if name == "price_check":
-        return price_check(state, game_id, args.get("market", ""))
     if name == "line_history":
         return await line_history(state, session_factory, game_id, args.get("market", ""))
-    return simulate(state, game_id, args.get("scenario", ""))
+    executors = {
+        "price_check": lambda: price_check(state, game_id, args.get("market", "")),
+        "simulate": lambda: simulate(state, game_id, args.get("scenario", "")),
+    }
+    return executors[name]()
 
 
 async def pick_tools(state: FairlineState, session_factory=None) -> dict:
