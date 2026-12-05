@@ -377,12 +377,14 @@ def _brief(state: FairlineState) -> str:
 
 
 def _model() -> str:
-    return os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6")
+    return os.environ.get("CLAUDE_MODEL") or "claude-sonnet-4-6"
 
 
 def _call_model(request: dict) -> Message:
     """Split out so the guard around it can be tested without a live key."""
-    client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
+    # Any api_key argument, even "", turns off the SDK's own lookup, and with
+    # it an `ant auth login` sign-in.
+    client = anthropic.Anthropic()
     return client.messages.create(
         model=_model(),
         max_tokens=cost.MAX_OUTPUT_TOKENS,

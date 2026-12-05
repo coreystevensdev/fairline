@@ -16,7 +16,8 @@ MAX_OUTPUT_TOKENS = 4096
 
 def build_cap(monthly_budget: float | None = None) -> CostCap:
     if monthly_budget is None:
-        monthly_budget = float(os.environ.get("FAIRLINE_MONTHLY_BUDGET_USD", "10.00"))
+        # `or` and not a get() default, since an env file's KEY= line sets "".
+        monthly_budget = float(os.environ.get("FAIRLINE_MONTHLY_BUDGET_USD") or "10.00")
     return CostCap(
         # 8 and not 3 because the pre-call estimate is a worst case and the
         # ledger holds actuals, and a terse completion makes that a 4.5x gap.
@@ -24,7 +25,7 @@ def build_cap(monthly_budget: float | None = None) -> CostCap:
         multiplier=8.0,
         window=50,
         min_samples=5,
-        absolute_ceiling=float(os.environ.get("FAIRLINE_CALL_CEILING_USD", "0.40")),
+        absolute_ceiling=float(os.environ.get("FAIRLINE_CALL_CEILING_USD") or "0.40"),
         monthly_budget=monthly_budget,
     )
 

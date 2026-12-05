@@ -23,6 +23,7 @@ services:
       DATABASE_URL: postgresql+psycopg://fairline:fairline@db:5432/fairline
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       ODDS_API_KEY: ${ODDS_API_KEY}
+      BALLDONTLIE_API_KEY: ${BALLDONTLIE_API_KEY}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
       LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
       LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
@@ -34,6 +35,11 @@ services:
       FAIRLINE_ENV: ${FAIRLINE_ENV:-}
       FAIRLINE_SIM_WEIGHT: ${FAIRLINE_SIM_WEIGHT:-0.25}
       FAIRLINE_WEBHOOK_URL: ${FAIRLINE_WEBHOOK_URL:-}
+      # Empty when unset. The app reads blank as its own default, which keeps
+      # the defaults in one place.
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      FAIRLINE_MONTHLY_BUDGET_USD: ${FAIRLINE_MONTHLY_BUDGET_USD:-}
+      FAIRLINE_CALL_CEILING_USD: ${FAIRLINE_CALL_CEILING_USD:-}
     depends_on:
       db:
         condition: service_healthy

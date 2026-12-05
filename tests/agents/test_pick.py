@@ -471,7 +471,7 @@ def test_call_model_sends_the_request_with_auto_tool_choice():
 
     with (
         patch.object(pick_mod.anthropic, "Anthropic") as MockClient,
-        patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDE_MODEL": "claude-test"}),
+        patch.dict(os.environ, {"CLAUDE_MODEL": "claude-test"}),
     ):
         create = MockClient.return_value.messages.create
         create.return_value = "response"
@@ -484,3 +484,27 @@ def test_call_model_sends_the_request_with_auto_tool_choice():
         tools=[SUBMIT_PICKS_TOOL],
         messages=messages,
     )
+
+
+def test_the_client_finds_its_own_credentials():
+    from unittest.mock import patch
+
+    from fairline.agents import pick as pick_mod
+
+    with patch.object(pick_mod.anthropic, "Anthropic") as MockClient:
+        pick_mod._call_model({"tools": [], "messages": []})
+
+    MockClient.assert_called_once_with()
+
+
+def test_a_blank_model_setting_reads_as_unset():
+    import os
+    from unittest.mock import patch
+
+    from fairline.agents.pick import _model
+
+    with patch.dict(os.environ):
+        os.environ.pop("CLAUDE_MODEL", None)
+        unset = _model()
+    with patch.dict(os.environ, {"CLAUDE_MODEL": ""}):
+        assert _model() == unset
