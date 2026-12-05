@@ -9,17 +9,17 @@ the real `validate_agent`, compiled with LangGraph's interrupt primitive, and
 approving really resumes a paused state machine. Only the inputs are fixed.
 
 The honesty rule is the one `seed.py` already set: nothing here states a number
-the app would have computed. The fixture below carries book prices, which is
-what The Odds API would have returned, and the selections Claude made, which is
-what the model would have chosen. Every probability, edge and EV comes from
-`fair_lines_for` and `build_candidates`, the same functions `odds_agent` and
-`pick_agent` call. A reader checking the arithmetic is checking the real
-implementation.
+the app would have computed. The inputs are fixed: three games with book
+prices, plus the history, weather and injuries behind them. The pick step is
+one recorded run of the real tool loop, replayed from `demo_run.json`, so the
+page shows what Claude checked and what it submitted, in its own words. Every
+probability, edge and EV is computed at render by `fair_lines_for` and
+`build_candidates`, the same functions `odds_agent` and `pick_agent` call. A
+reader checking the arithmetic is checking the real implementation.
 
-Three selections go in and two come out. The third is dropped by the 2% edge
-floor in `build_candidates`, because the best retail price on it implies a
-higher probability than the no-vig line does. That is the pipeline declining a
-pick the model asked for, and it is the most useful thing on the page.
+A submitted pick the 2% edge floor refuses is shown with its rationale, because
+the pipeline declining something the model asked for is worth seeing. Whether
+a given recording has one depends on what the model chose that day.
 """
 
 from __future__ import annotations
@@ -52,6 +52,8 @@ from fairline.state import (
     GameSnapshot,
     MarketOdds,
     Outcome,
+    PickCandidate,
+    SimLine,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,49 +169,33 @@ def demo_games(anchor: datetime | None = None) -> list[GameSnapshot]:
     ]
 
 
-# What the model returned from submit_picks: a game, a market, a selection, and
-# its own words. No figures, because it does not produce any.
-DEMO_SELECTIONS: list[dict] = [
-    {
-        "game_id": "demo-nfl-kc-buf",
-        "market": "h2h",
-        "side": "Buffalo Bills",
-        "confidence": "medium",
-        "rationale": "FanDuel is slower than the sharp book here and still has the Bills at +140.",
-        "risk_flags": ["short rest for Buffalo"],
-    },
-    {
-        "game_id": "demo-nfl-dal-phi",
-        "market": "h2h",
-        "side": "Dallas Cowboys",
-        "confidence": "low",
-        "rationale": "Dallas is a coin flip on the no-vig line and DraftKings is paying +135 for it.",
-        "risk_flags": [],
-    },
-    {
-        "game_id": "demo-nfl-sea-sf",
-        "market": "h2h",
-        "side": "Seattle Seahawks",
-        "confidence": "low",
-        "rationale": "Seattle at home off a bye, and the retail price looks generous.",
-        "risk_flags": ["divisional game"],
-    },
-]
+def load_recording(path: Path | None = None) -> dict:
+    return json.loads((path or RECORDING_PATH).read_text(encoding="utf-8"))
 
 
-def priced_selections() -> tuple[list, list]:
-    """Run the fixture through the real pricing path.
+def submitted_picks(rec: dict) -> list[dict]:
+    if rec["error"] is not None:
+        return []
+    last = rec["messages"][-1]
+    submit = next(b for b in last["content"] if b["type"] == "tool_use" and b["name"] == "submit_picks")
+    return submit["input"]["picks"]
 
-    Returns the candidates that cleared the edge floor and the selections that
-    did not, so the page can show both. The second list is the point: a
-    selection the model asked for and the prices refused.
+
+def priced_recording(
+    rec: dict, games: list[GameSnapshot] | None = None
+) -> tuple[list[PickCandidate], list[dict]]:
+    """Price what the recorded run submitted, with the real pricing path.
+
+    Returns the candidates that cleared the edge floor and the submitted picks
+    that did not.
     """
-    games = demo_games()
+    games = games or demo_games()
     fair_lines = fair_lines_for(games)
-    state: FairlineState = {"games": games, "fair_lines": fair_lines, "sim_lines": []}  # type: ignore[typeddict-item]
-
-    candidates = build_candidates(state, games, fair_lines, DEMO_SELECTIONS)
-    dropped = [s for s in DEMO_SELECTIONS if not build_candidates(state, games, fair_lines, [s])]
+    sim_lines = [SimLine.model_validate(sl) for sl in rec["sim_lines"]]
+    state: FairlineState = {"games": games, "fair_lines": fair_lines, "sim_lines": sim_lines}  # type: ignore[typeddict-item]
+    picks = submitted_picks(rec)
+    candidates = build_candidates(state, games, fair_lines, picks)
+    dropped = [p for p in picks if not build_candidates(state, games, fair_lines, [p])]
     return candidates, dropped
 
 
@@ -231,7 +217,7 @@ def _build_demo_graph(checkpointer):
 
 async def start_run(run_id: str) -> list[dict]:
     """Stage a paused run and return the candidates awaiting approval."""
-    candidates, _ = priced_selections()
+    candidates, _ = priced_recording(load_recording())
     checkpointer = MemorySaver(serde=checkpoint_serde())
     graph = _build_demo_graph(checkpointer)
 

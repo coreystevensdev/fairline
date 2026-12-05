@@ -195,8 +195,8 @@ button.act.quiet:hover { background: var(--ink-raised); color: var(--text); }
 }
 
 /* The gate walkthrough. The accent marks the pause because the pause is the
-   interactive step, which is the accent's contract; the refusal panel borrows
-   .empty's dashed frame rather than inventing a second one. */
+   interactive step, which is the accent's contract; the submitted and refused
+   panels borrow .empty's dashed frame rather than inventing a second one. */
 pre.topo {
   background: var(--ink-surface);
   border: 1px solid var(--hairline);
@@ -211,6 +211,6 @@ pre.topo {
 }
 pre.topo .topo-gate { color: var(--accent); }
 
-.empty.refused { text-align: left; }
-.empty.refused p { margin: 0 0 var(--space-2); }
-.empty.refused p:last-child { margin-bottom: 0; }
+.empty.submitted, .empty.refused { text-align: left; }
+.empty.submitted p, .empty.refused p { margin: 0 0 var(--space-2); }
+.empty.submitted p:last-child, .empty.refused p:last-child { margin-bottom: 0; }

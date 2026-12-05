@@ -8,6 +8,7 @@ because a fixed number presented as a computed one is a claim about the maths.
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -46,58 +47,150 @@ def test_the_fixture_states_no_figure_it_did_not_compute(client):
     """The honesty invariant, and the one a future edit is most likely to break.
 
     seed.py set this rule: supply what a vendor or the model would have said,
-    never a number the app derives. A probability or an edge appearing in
-    DEMO_SELECTIONS would be exactly that.
+    never a number the app derives. A probability or an edge in a submitted
+    pick would be exactly that.
     """
-    from fairline.demo import DEMO_SELECTIONS
+    from fairline.demo import load_recording, submitted_picks
 
-    derived = {
-        "sharp_probability",
-        "sim_probability",
-        "blended_probability",
-        "implied_probability",
-        "edge_pct",
-        "ev_pct",
-        "best_price",
-        "best_book",
+    picks = submitted_picks(load_recording())
+    assert picks
+    for pick in picks:
+        assert set(pick) == {"game_id", "market", "side", "confidence", "rationale", "risk_flags"}
+
+
+def _recording(attempt=1, error=None):
+    def pick(game_id, side, rationale):
+        return {
+            "game_id": game_id,
+            "market": "h2h",
+            "side": side,
+            "confidence": "low",
+            "rationale": rationale,
+            "risk_flags": [],
+        }
+
+    picks = [
+        pick("demo-nfl-kc-buf", "Buffalo Bills", "FanDuel is slow on the Bills."),
+        pick("demo-nfl-dal-phi", "Dallas Cowboys", "DraftKings is paying +135 on a coin flip."),
+        pick("demo-nfl-sea-sf", "Seattle Seahawks", "Seattle off a bye and the price looks generous."),
+    ]
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "brief"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "price_check", "input": {"game_id": "demo-nfl-kc-buf"}}
+            ],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "side Buffalo", "is_error": False}],
+        },
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t2", "name": "submit_picks", "input": {"picks": picks}}],
+        },
+    ]
+    return {
+        "recorded_at": "2026-12-05T18:05:03+00:00",
+        "model": "test-model",
+        "attempt": attempt,
+        "fingerprint": "x",
+        "tool_names": ["price_check", "submit_picks"],
+        "sim_lines": [],
+        "messages": messages,
+        "error": error,
+        "cost_usd": 0.05,
     }
-    for sel in DEMO_SELECTIONS:
-        assert derived.isdisjoint(sel.keys()), sel
 
 
-def test_the_edge_floor_drops_a_selection_the_model_asked_for(client):
-    from fairline.demo import DEMO_SELECTIONS, priced_selections
+@pytest.fixture
+def write_recording(tmp_path, monkeypatch):
+    from fairline import demo
 
-    kept, dropped = priced_selections()
-    assert len(DEMO_SELECTIONS) == 3
+    def write(**kwargs):
+        path = tmp_path / "rec.json"
+        path.write_text(json.dumps(_recording(**kwargs)))
+        monkeypatch.setattr(demo, "RECORDING_PATH", path)
+
+    return write
+
+
+def test_the_edge_floor_drops_a_selection_the_model_asked_for(client, write_recording):
+    from fairline.demo import load_recording, priced_recording, submitted_picks
+
+    write_recording()
+    rec = load_recording()
+    kept, dropped = priced_recording(rec)
+    assert len(submitted_picks(rec)) == 3
     assert len(kept) == 2
     assert len(dropped) == 1
     # Not merely thin: the best retail price implies more than the no-vig line.
     assert dropped[0]["side"] == "Seattle Seahawks"
 
 
-def test_the_refused_selection_is_shown_with_its_reason(client):
+def test_a_failed_run_submits_nothing(write_recording):
+    from fairline.demo import load_recording, priced_recording, submitted_picks
+
+    write_recording(error="reached the turn limit")
+    failed = load_recording()
+    assert submitted_picks(failed) == []
+    assert priced_recording(failed) == ([], [])
+
+
+def test_the_refused_selection_is_shown_with_its_reason(client, write_recording):
+    write_recording()
     resp = client.get("/demo")
     assert "The one it refused" in resp.text
     assert "Seattle Seahawks" in resp.text
-    assert "build_candidates" in resp.text
+    assert "Seattle off a bye and the price looks generous." in resp.text
+    assert "under the 2%" in resp.text
+
+
+def test_the_page_says_when_nothing_was_dropped(client):
+    resp = client.get("/demo")
+    assert "Nothing was dropped" in resp.text
+    assert "it refused" not in resp.text
+
+
+def test_the_page_shows_the_trail(client):
+    from fairline.agents.pick_tools import pick_trail
+    from fairline.demo import load_recording
+
+    trail = pick_trail(load_recording()["messages"])
+    assert trail
+    details = re.findall(r"<details>(.*?)</details>", client.get("/demo").text, re.S)
+    assert len(details) == len(trail)
+    for step, block in zip(trail, details):
+        assert f"<code>{step['tool']}</code>" in block
+
+
+def test_the_page_labels_a_recorded_run_and_its_attempt(client, write_recording):
+    write_recording()
+    page = client.get("/demo").text
+    assert "Recorded run" in page
+    assert "attempt" not in page
+    write_recording(attempt=2)
+    assert "attempt 2" in client.get("/demo").text
 
 
 def test_every_edge_on_the_page_matches_the_pricing_path(client):
     """Catches a template that formats a figure differently from the source."""
-    from fairline.demo import priced_selections
+    from fairline.demo import load_recording, priced_recording
 
-    kept, _ = priced_selections()
+    kept, _ = priced_recording(load_recording())
     shown = re.findall(r'<td class="num pos" data-label="Edge">([^<]+)</td>', client.get("/demo").text)
     expected = [f"{c.edge_pct * 100:+.2f}%" for c in kept]
     assert shown == expected
 
 
 def test_staging_pauses_at_the_interrupt(client):
-    from fairline.demo import _runs
+    from fairline.demo import _runs, load_recording, priced_recording
 
+    kept, _ = priced_recording(load_recording())
     run_id, ids = _stage(client)
-    assert len(ids) == 2
+    assert kept
+    assert len(ids) == len(kept)
     graph = _runs[run_id]
     snapshot = graph.get_state({"configurable": {"thread_id": run_id}})
     assert snapshot.next == ("hitl_review",)
@@ -155,10 +248,10 @@ async def test_the_branch_that_claim_rests_on(client):
     from datetime import datetime, timezone
 
     from fairline.agents.validate import validate_agent
-    from fairline.demo import priced_selections
+    from fairline.demo import load_recording, priced_recording
     from fairline.state import ApprovedPick
 
-    kept, _ = priced_selections()
+    kept, _ = priced_recording(load_recording())
     approved = [
         ApprovedPick(pick=kept[0], approved_at=datetime.now(timezone.utc), user_id="demo")
     ]
