@@ -14,7 +14,7 @@ Topology:
                         sim_agent
                             |
                             v
-                        pick_agent
+                        pick_agent <--> pick_tools  (one model turn per step)
                             |
                             v
   [HITL interrupt -- user reviews candidates in UI]
@@ -45,6 +45,7 @@ from langgraph.types import Send, interrupt
 
 from fairline.agents.odds import odds_agent
 from fairline.agents.pick import pick_agent
+from fairline.agents.pick_tools import pick_tools
 from fairline.agents.signal import signal_agent
 from fairline.agents.stats import stats_agent
 from fairline.agents.validate import validate_agent
@@ -150,6 +151,17 @@ def _route_after_odds(state: FairlineState):
     ]
 
 
+def _route_after_pick_agent(state: FairlineState) -> str:
+    if state.get("error") or not state.get("pick_messages"):
+        return "hitl_review"
+    return "pick_tools"
+
+
+def _route_after_pick_tools(state: FairlineState) -> str:
+    # an accepted submit appends nothing, so the transcript still ends on Claude's turn
+    return "pick_agent" if state["pick_messages"][-1]["role"] == "user" else "hitl_review"
+
+
 def build_graph(client: httpx.AsyncClient, session_factory=None, checkpointer=None) -> StateGraph:
     """Compile and return the Fairline LangGraph.
 
@@ -167,7 +179,8 @@ def build_graph(client: httpx.AsyncClient, session_factory=None, checkpointer=No
     g.add_node("signal_agent", partial(signal_agent, session_factory=session_factory))
     g.add_node("sim_agent", partial(sim_agent, session_factory=session_factory))
     g.add_node("trends_agent", partial(trends_agent, session_factory=session_factory))
-    g.add_node("pick_agent", pick_agent)
+    g.add_node("pick_agent", partial(pick_agent, session_factory=session_factory))
+    g.add_node("pick_tools", partial(pick_tools, session_factory=session_factory))
     g.add_node("hitl_review", _hitl_review)
     g.add_node("validate_agent", partial(validate_agent, session_factory=session_factory))
 
@@ -179,7 +192,8 @@ def build_graph(client: httpx.AsyncClient, session_factory=None, checkpointer=No
     g.add_edge("signal_agent", "trends_agent")
     g.add_edge("trends_agent", "sim_agent")
     g.add_edge("sim_agent", "pick_agent")
-    g.add_edge("pick_agent", "hitl_review")
+    g.add_conditional_edges("pick_agent", _route_after_pick_agent, ["pick_tools", "hitl_review"])
+    g.add_conditional_edges("pick_tools", _route_after_pick_tools, ["pick_agent", "hitl_review"])
     g.add_edge("hitl_review", "validate_agent")
     g.add_edge("validate_agent", END)
 

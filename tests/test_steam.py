@@ -13,7 +13,10 @@ from fairline.state import BookmakerOdds, GameSnapshot, MarketOdds, Outcome
 from fairline.steam import (
     _confidence,
     detect_steam,
+    MarketHistory,
     games_in_window,
+    has_snapshots,
+    market_history,
     record_snapshots,
     snapshot_rows,
 )
@@ -622,3 +625,84 @@ async def test_rejecting_a_pending_candidate_marks_it_rejected(session_factory):
     async with session_factory() as session:
         cand = (await session.execute(select(SteamCandidate))).scalars().one()
     assert cand.status == "rejected"
+
+
+KC, LV = "Kansas City Chiefs", "Las Vegas Raiders"
+
+
+class TestMarketHistory:
+    async def _store(self, session_factory, rows):
+        async with session_factory() as session:
+            session.add_all(rows)
+            await session.commit()
+
+    async def test_reports_first_last_low_and_high(self, session_factory):
+        then = NOW - timedelta(hours=2)
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, then), _snap(LV, -110, 3.0, then),
+            _snap(KC, -125, -3.0, NOW), _snap(LV, 105, 3.0, NOW),
+            _snap(KC, -110, -3.0, then, book="draftkings"),
+            _snap(KC, -105, -3.0, NOW, book="draftkings"),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        dk = next(s for s in h.sides if s.book == "draftkings")
+        assert (dk.first_price, dk.last_price, dk.low_price, dk.high_price, dk.snapshots) == (
+            -110, -105, -110, -105, 2,
+        )
+        assert (dk.first_point, dk.last_point) == (-3.0, -3.0)
+        assert dk.last_at - dk.first_at == timedelta(hours=2)  # a difference, SQLite may return naive datetimes
+        assert [(s.book, s.outcome) for s in h.sides] == [
+            ("draftkings", KC), ("pinnacle", KC), ("pinnacle", LV),
+        ]
+        assert h.sharp_open == pytest.approx({KC: 0.5, LV: 0.5})
+        assert h.sharp_now[KC] == pytest.approx(0.5325, abs=5e-4)
+
+    async def test_low_and_high_come_from_the_whole_run_not_its_ends(self, session_factory):
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, NOW - timedelta(hours=2), book="draftkings"),
+            _snap(KC, -140, -3.0, NOW - timedelta(hours=1), book="draftkings"),
+            _snap(KC, -105, -3.0, NOW, book="draftkings"),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        (dk,) = h.sides
+        assert (dk.low_price, dk.high_price, dk.first_price, dk.last_price) == (-140, -105, -110, -105)
+        assert h.sharp_open == h.sharp_now == {}
+
+    async def test_the_price_range_only_covers_the_last_point(self, session_factory):
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, NOW - timedelta(hours=2), book="draftkings"),
+            _snap(KC, -140, -2.5, NOW - timedelta(hours=1), book="draftkings"),
+            _snap(KC, -105, -3.5, NOW, book="draftkings"),
+            _snap(KC, -125, -3.5, NOW - timedelta(minutes=30), book="draftkings"),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        (dk,) = h.sides
+        assert (dk.low_price, dk.high_price, dk.last_point) == (-125, -105, -3.5)
+
+    async def test_a_game_with_no_rows_has_an_empty_history(self, session_factory):
+        empty = await market_history(session_factory, "nope", "spreads", "pinnacle")
+        assert empty == MarketHistory([], "pinnacle", {}, {})
+
+    async def test_other_markets_and_untracked_books_are_left_out(self, session_factory):
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, NOW), _snap(LV, -110, 3.0, NOW),
+            _snap("Over", -110, 44.5, NOW, market="totals"),
+            _snap(KC, -110, -3.0, NOW, book="bovada"),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        assert {(s.book, s.outcome) for s in h.sides} == {("pinnacle", KC), ("pinnacle", LV)}
+
+    async def test_a_one_sided_sharp_stamp_has_no_no_vig(self, session_factory):
+        await self._store(session_factory, [
+            _snap(KC, -110, -3.0, NOW - timedelta(hours=2)),
+            _snap(KC, -125, -3.0, NOW), _snap(LV, 105, 3.0, NOW),
+        ])
+        h = await market_history(session_factory, "game-1", "spreads", "pinnacle")
+        assert h.sharp_open == {}
+        assert set(h.sharp_now) == {KC, LV}
+
+    async def test_has_snapshots_looks_only_at_the_games_named(self, session_factory):
+        await self._store(session_factory, [_snap(KC, -110, -3.0, NOW)])
+        assert await has_snapshots(session_factory, ["game-1"]) is True
+        assert await has_snapshots(session_factory, ["game-2"]) is False
+        assert await has_snapshots(session_factory, []) is False

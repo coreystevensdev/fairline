@@ -22,7 +22,10 @@ import fairline.api.main  # noqa: F401 -- defines get_graph before routes import
 import fairline.db.session as db_session
 from fairline import runs
 from fairline.api import routes
+from fairline.agents.pick_tools import pick_trail
 from fairline.api.auth import Principal
+
+from tests.agents.test_pick_tools import PRICED, _state
 
 ALICE = Principal(user_id="alice", is_pro=False)
 MALLORY = Principal(user_id="mallory", is_pro=False)
@@ -195,6 +198,26 @@ class TestGetRun:
 
         assert resp.approved_picks == [{"pick_id": "p9"}]
 
+    async def test_the_run_trail_comes_from_the_transcript(self, monkeypatch):
+        await runs.create_run(None, "r1", "alice")
+        transcript = _state(PRICED)["pick_messages"]
+        _use(monkeypatch, FakeGraph(state={"pick_messages": transcript}))
+
+        resp = await routes.get_run("r1", user=ALICE)
+
+        assert resp.trail == pick_trail(transcript)
+        assert len(resp.trail) == 1
+
+    async def test_the_raw_transcript_is_never_returned(self, monkeypatch):
+        await runs.create_run(None, "r1", "alice")
+        transcript = _state(PRICED)["pick_messages"]
+        _use(monkeypatch, FakeGraph(state={"pick_messages": transcript}))
+
+        resp = await routes.get_run("r1", user=ALICE)
+
+        assert "pick_messages" not in resp.model_dump()
+        assert transcript[0]["content"] not in resp.model_dump_json()
+
     async def test_an_unreachable_checkpointer_falls_back_to_the_registry(self, monkeypatch):
         """The registry row is the durable record; graph state is a cache that
         can be gone. Losing it should degrade the response, not fail it."""
@@ -207,6 +230,7 @@ class TestGetRun:
         assert resp.status == "error"
         assert resp.error == "odds api returned 429"
         assert resp.candidates == []
+        assert resp.trail == []
 
 
 class TestApprovePicks:

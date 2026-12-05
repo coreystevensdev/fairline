@@ -8,6 +8,7 @@ seeded rows and never reaches this path, which is not the same as a guard.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -15,6 +16,9 @@ import pytest
 from fairline import cost
 from fairline.agents import pick
 from fairline.state import FairLine, GameSnapshot
+from tests.fake_claude import ScriptedModel, message, text, tool_use
+
+pytestmark = pytest.mark.usefixtures("fresh_cap")
 
 GAME = GameSnapshot(
     game_id="game-1",
@@ -37,48 +41,26 @@ def _state():
     return {"games": [GAME], "fair_lines": [FAIR]}
 
 
-@pytest.fixture(autouse=True)
-def fresh_cap(monkeypatch):
-    monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=1.00))
-
-
-class _Usage:
-    input_tokens = 3_000
-    output_tokens = 900
-
-
-class _Resp:
-    class _Block:
-        type = "tool_use"
-        name = "submit_picks"
-        input = {"picks": []}
-
-    content = [_Block()]
-    usage = _Usage()
+def _turn(**usage):
+    return message(tool_use("price_check", {"game_id": "game-1", "market": "h2h"}), **usage)
 
 
 @pytest.mark.asyncio
 async def test_an_exhausted_budget_refuses_before_calling_the_model(monkeypatch):
-    called = False
-
-    def must_not_run(*a, **kw):
-        nonlocal called
-        called = True
-        raise AssertionError("the model was called after the budget was spent")
-
+    model = ScriptedModel()
     cost.generation_cap.record(1.00)
-    monkeypatch.setattr(pick, "_call_model", must_not_run)
+    monkeypatch.setattr(pick, "_call_model", model)
 
     out = await pick.pick_agent(_state())
 
-    assert called is False
+    assert model.requests == []
     assert out["candidates"] == []
     assert out["error"] and "budget" in out["error"].lower()
 
 
 @pytest.mark.asyncio
 async def test_the_recorded_cost_is_what_the_call_used(monkeypatch):
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _Resp())
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(_turn(input_tokens=3_000, output_tokens=900)))
     before = cost.generation_cap.monthly_spend
 
     await pick.pick_agent(_state())
@@ -90,13 +72,10 @@ async def test_the_recorded_cost_is_what_the_call_used(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_refusal_is_a_graph_error_not_an_exception(monkeypatch):
-    """The graph short-circuits to END on state['error']. Raising instead would
+    """The graph routes to the gate on state['error']. Raising instead would
     take down a run that had already paid for four research nodes."""
-    def must_not_run(*a, **kw):
-        raise AssertionError("called despite an exhausted budget")
-
     cost.generation_cap.record(1.00)
-    monkeypatch.setattr(pick, "_call_model", must_not_run)
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel())
 
     out = await pick.pick_agent(_state())
 
@@ -107,13 +86,23 @@ async def test_a_refusal_is_a_graph_error_not_an_exception(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_cap_is_shared_across_runs(monkeypatch):
     """A per-call cap caps nothing: every run would start with a full budget."""
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _Resp())
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(_turn(), _turn()))
 
     await pick.pick_agent(_state())
     after_one = cost.generation_cap.monthly_spend
     await pick.pick_agent(_state())
 
     assert cost.generation_cap.monthly_spend > after_one
+
+
+@pytest.mark.asyncio
+async def test_evaluate_runs_once_per_model_call(monkeypatch):
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(_turn(), _turn()))
+
+    first = await pick.pick_agent(_state())
+    await pick.pick_agent({**_state(), **first})
+
+    assert cost.generation_cap.monthly_spend == pytest.approx(2 * cost.call_cost(3000, 400))
 
 
 @pytest.mark.asyncio
@@ -125,13 +114,9 @@ async def test_terse_completions_do_not_poison_the_rolling_median(monkeypatch):
     multiplier the sixth call reads its own estimate as an anomaly and refuses
     forever. Six calls here because min_samples is 5.
     """
-    class _Terse(_Resp):
-        class _U:
-            input_tokens = 3_983
-            output_tokens = 300
-        usage = _U()
-
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _Terse())
+    monkeypatch.setattr(
+        pick, "_call_model", ScriptedModel(*[_turn(input_tokens=3_983, output_tokens=300) for _ in range(6)])
+    )
 
     for _ in range(6):
         out = await pick.pick_agent(_state())
@@ -148,7 +133,7 @@ async def test_the_budget_is_not_crossed_by_the_call_that_finds_it(monkeypatch):
     still paid for and only the next one is refused. Estimating first means the
     last call fairline makes is one it could afford.
     """
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _Resp())
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(*[_turn(input_tokens=3_000, output_tokens=900)] * 12))
     monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=0.10))
 
     errors = []
@@ -159,22 +144,44 @@ async def test_the_budget_is_not_crossed_by_the_call_that_finds_it(monkeypatch):
     assert cost.generation_cap.monthly_spend <= 0.10
 
 
-class _RunawayUsage:
-    """A response far larger than the prompt implied. worst_case() is computed
-    from the prompt, so the pre-call check cannot see this coming."""
+@pytest.mark.asyncio
+async def test_a_long_transcript_is_priced_before_the_call(monkeypatch):
+    """The estimate has to see the replayed transcript, which grows every turn."""
+    model = ScriptedModel()
+    monkeypatch.setattr(pick, "_call_model", model)
+    monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=0.20))
+    state = {
+        **_state(),
+        "pick_turns": 1,
+        "pick_tool_names": ["price_check", "submit_picks"],
+        "pick_messages": [
+            {"role": "user", "content": "the brief"},
+            {"role": "assistant", "content": "x" * 400_000},
+        ],
+    }
 
-    input_tokens = 3_000
-    output_tokens = 2_000_000
+    out = await pick.pick_agent(state)
+
+    assert model.requests == []
+    assert out["error"].startswith("Monthly model budget is spent")
 
 
-class _RunawayResp:
-    class _Block:
-        type = "tool_use"
-        name = "submit_picks"
-        input = {"picks": []}
+@pytest.mark.asyncio
+async def test_concurrent_turns_cannot_both_pass_the_budget(monkeypatch):
+    """Two runs share the cap. Without a lock the second check runs while the
+    first call is still out, against a ledger that does not hold its spend."""
+    heavy = dict(input_tokens=30_000, output_tokens=0)
+    model = ScriptedModel(_turn(**heavy), _turn(**heavy))
+    monkeypatch.setattr(cost, "generation_cap", cost.build_cap(monthly_budget=0.10))
+    monkeypatch.setattr(pick, "_call_model", model)
+    monkeypatch.setattr(pick, "_model_lock", asyncio.Lock())
 
-    content = [_Block()]
-    usage = _RunawayUsage()
+    results = await asyncio.gather(pick.pick_agent(_state()), pick.pick_agent(_state()))
+
+    assert len(model.requests) == 1
+    errors = [r["error"] for r in results]
+    assert errors.count(None) == 1
+    assert next(e for e in errors if e).startswith("Monthly model budget is spent")
 
 
 @pytest.mark.asyncio
@@ -189,34 +196,27 @@ async def test_a_call_that_trips_the_ceiling_after_the_fact_is_logged(monkeypatc
     """
     import logging
 
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _RunawayResp())
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(_turn(input_tokens=3_000, output_tokens=2_000_000)))
 
     with caplog.at_level(logging.WARNING, logger="fairline.agents.pick"):
         result = await pick.pick_agent(_state())
 
-    assert result["error"] is None  # the picks still come back; the spend is the problem
+    assert result["error"] is None  # the turn is kept; the spend is the problem
     tripped = [r for r in caplog.records if "tripped" in r.message]
     assert tripped, "a call over the ceiling was not reported"
     assert "absolute-ceiling" in tripped[0].getMessage()
     assert "30.0" in tripped[0].getMessage()
 
 
-class _NoToolResp:
-    class _Block:
-        type = "text"
-        text = "I would rather explain my reasoning than call the tool."
-
-    content = [_Block()]
-    usage = _Usage()
-
-
 @pytest.mark.asyncio
-async def test_a_reply_without_the_tool_call_returns_an_error(monkeypatch):
-    """Claude answering in prose instead of calling submit_picks is a real
-    failure mode for forced tool use, and it has to surface as an error rather
-    than an empty run that looks like "no edges today"."""
-    monkeypatch.setattr(pick, "_call_model", lambda prompt: _NoToolResp())
+async def test_a_reply_without_a_tool_call_is_kept_as_a_turn(monkeypatch):
+    """Claude answering in prose is a turn like any other: pick_tools reprompts
+    it, and the turn cap is what ends a model that never calls a tool."""
+    reply = "I would rather explain my reasoning than call the tool."
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel(message(text(reply), stop_reason="end_turn")))
 
     result = await pick.pick_agent(_state())
 
-    assert result == {"candidates": [], "error": "Claude did not call submit_picks"}
+    assert result["error"] is None
+    assert result["pick_turns"] == 1
+    assert result["pick_messages"][-1] == {"role": "assistant", "content": [{"type": "text", "text": reply}]}

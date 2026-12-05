@@ -143,6 +143,10 @@ class FairlineState(TypedDict):
     target_date: str  # ISO date, e.g., "2026-01-15"
     user_id: str
     sim_lines: list[SimLine]
+    sim_scenarios: dict
+    pick_messages: list[dict]
+    pick_turns: int
+    pick_tool_names: list[str]
 
     # OddsAgent output
     games: list[GameSnapshot]
