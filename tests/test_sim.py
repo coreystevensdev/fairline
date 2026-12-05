@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from fairline.db.models import Base, GameResult
 from fairline.sim import (
+    SCENARIOS,
     HFA_POINTS,
     build_ratings,
     cover_probability,
@@ -237,6 +238,7 @@ async def test_sim_agent_defers_to_caller_supplied_lines(session_factory):
     h2h = [sl for sl in out["sim_lines"] if sl.market == "h2h"]
     assert len(h2h) == 1
     assert h2h[0].probability == 0.99
+    assert "h2h" in out["sim_scenarios"]["up-1"]["as_reported"]
 
 
 async def test_sim_agent_without_db_passes_caller_lines_through():
@@ -244,7 +246,7 @@ async def test_sim_agent_without_db_passes_caller_lines_through():
         home_team="A", away_team="B", market="h2h", selection="A", probability=0.6
     )
     out = await sim_agent({"games": [], "sim_lines": [line]}, session_factory=None)
-    assert out == {"sim_lines": [line]}
+    assert out == {"sim_lines": [line], "sim_scenarios": {}}
 
 
 class TestTotalsModel:
@@ -532,6 +534,9 @@ async def test_sim_agent_applies_wind_to_totals(session_factory):
         sl for sl in windy["sim_lines"] if sl.market == "totals"
     ).probability
     assert windy_over < calm_over
+    sc = windy["sim_scenarios"]["windy-1"]
+    assert sc["as_reported"]["totals"] == pytest.approx(windy_over)
+    assert sc["without_weather"]["totals"] == pytest.approx(calm_over)
 
 
 class TestRestAdjustment:
@@ -620,6 +625,8 @@ async def test_sim_agent_reads_rest_from_team_trends(session_factory):
     ).probability
     p_b2b = next(sl for sl in home_b2b["sim_lines"] if sl.market == "h2h").probability
     assert p_b2b < p_neutral
+    sc = home_b2b["sim_scenarios"]["nba-rest"]
+    assert sc["without_rest"]["h2h"] == pytest.approx(p_neutral)
 
 
 async def test_sim_agent_applies_injury_adjustment(session_factory):
@@ -663,6 +670,11 @@ async def test_sim_agent_applies_injury_adjustment(session_factory):
     ).probability
     p_qb_out = next(sl for sl in qb_out["sim_lines"] if sl.market == "h2h").probability
     assert p_qb_out < p_healthy - 0.1
+    sc = qb_out["sim_scenarios"]["inj-up"]
+    assert set(sc) == set(SCENARIOS)
+    assert set(sc["as_reported"]) == {"h2h"}
+    assert sc["as_reported"]["h2h"] == pytest.approx(p_qb_out)
+    assert sc["without_injuries"]["h2h"] == pytest.approx(p_healthy)
 
 
 class TestRestLambdaAdjustment:
@@ -755,7 +767,7 @@ async def test_sim_agent_with_an_empty_results_table_adds_nothing(session_factor
     # flip wearing a model number, so the agent has to decline instead.
     out = await sim_agent(state, session_factory=session_factory)
 
-    assert out == {"sim_lines": [caller_line]}
+    assert out == {"sim_lines": [caller_line], "sim_scenarios": {}}
 
 
 def test_nflverse_rows_with_unusable_numbers_still_import():
@@ -835,3 +847,6 @@ async def test_sim_agent_prices_a_poisson_spread_and_total(session_factory):
     markets = {sl.market for sl in out["sim_lines"]}
     assert {"spreads", "totals"} <= markets
     assert all(0.0 < sl.probability < 1.0 for sl in out["sim_lines"])
+    sc = out["sim_scenarios"]["up-1"]
+    assert set(sc) == set(SCENARIOS)
+    assert set(sc["as_reported"]) == {"h2h", "spreads", "totals"}
