@@ -15,12 +15,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import fairline.__main__ as cli
 from fairline import cost
 from fairline.agents import pick
-from fairline.agents.pick import _brief
+from fairline.agents.odds import fair_lines_for
+from fairline.agents.pick import _brief, build_candidates
 from fairline.agents.pick_tools import line_history, pick_tools
 from fairline.db.models import Base
 from fairline.demo import (
     DEMO_ANCHOR,
     DEMO_INJURY_ENTRIES,
+    RECORDING_PATH,
     demo_games,
     demo_injuries,
     demo_research,
@@ -30,6 +32,7 @@ from fairline.demo import (
 )
 from fairline.injuries import injury_margin_adjustment
 from fairline.sim import SCENARIOS
+from fairline.state import SimLine
 from tests.fake_claude import ScriptedModel, message, text, tool_use
 
 KC_BUF = "demo-nfl-kc-buf"
@@ -212,3 +215,16 @@ async def test_the_replay_reproduces_every_tool_result(session_factory, monkeypa
     rec["messages"][2]["content"][0]["content"] += " "
     rec["sim_lines"][0]["probability"] += 0.01
     assert await _replay(rec, session_factory) == ["sim_lines", "message 2"]
+
+
+async def test_the_committed_recording_replays_through_the_current_tools(session_factory):
+    assert await _replay(json.loads(RECORDING_PATH.read_text()), session_factory) == []
+
+
+def test_the_committed_recording_reached_the_gate():
+    rec = json.loads(RECORDING_PATH.read_text())
+    submit = next(b for b in rec["messages"][-1]["content"] if b.get("name") == "submit_picks")
+    games = demo_games()
+    sim_lines = [SimLine.model_validate(s) for s in rec["sim_lines"]]
+    assert rec["error"] is None
+    assert build_candidates({"sim_lines": sim_lines}, games, fair_lines_for(games), submit["input"]["picks"])
