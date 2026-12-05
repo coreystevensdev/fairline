@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![774 tests](https://img.shields.io/badge/tests-774-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![787 tests](https://img.shields.io/badge/tests-787-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
@@ -20,7 +20,7 @@ Retail sports bettors lose because they bet off public lines that already carry 
 
 ## Solution
 
-The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, filter picks by a minimum edge threshold, then run Claude in a bounded tool loop: it chooses which prices, line histories and sim scenarios to look up, and code prices each side it asks about and checks the `submit_picks` call, bouncing it back with the reason when a figure or a side is wrong. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
+The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, then run Claude in a bounded tool loop: it chooses which prices, line histories and sim scenarios to look up, and code checks the `submit_picks` call, bouncing it back with the reason when a game, market or side does not exist or when a percentage or signed American price it cites appears in neither the brief nor a tool result. Once a submit is accepted, `build_candidates` prices each pick from the book prices and drops any whose edge at the best retail price is under 2%. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
 
 ---
 
@@ -41,8 +41,9 @@ flowchart TD
     E --> F[sim_agent]
     F --> G[pick_agent: Claude tool loop]
     G -->|tool calls| T[pick_tools: price_check, line_history, simulate]
-    T --> G
-    G -->|submit_picks accepted| H{hitl_review: LangGraph interrupt}
+    T -->|results, or a rejected submit| G
+    T -->|submit_picks accepted| H{hitl_review: LangGraph interrupt}
+    G -->|error, or nothing to price| H
     H --> I[User reviews candidates via GET /api/runs/id]
     I --> J[POST /api/runs/id/approve]
     J --> K[validate_agent: record CLV baseline]
@@ -68,7 +69,7 @@ flowchart TD
 
 ## Which step is agentic
 
-Only the pick step. Odds, weather, injuries, stats, trends and the sim are a fixed pipeline: the same nodes run in the same order whatever the slate looks like. The steam and matchup sources on the leaderboard are rule-based scanners. Inside `pick_agent`, Claude decides which games and markets to look up and when it has enough to submit, and the turn cap ends a loop that never submits.
+Only the pick step. Odds, weather, injuries, stats, trends and the sim are a fixed pipeline: the weather, injury, stats and signal nodes fan out in parallel, an odds error ends the run, and nothing about the slate changes which nodes run. The steam and matchup sources on the leaderboard are rule-based scanners. Inside `pick_agent`, Claude decides which games and markets to look up and when it has enough to submit, and the turn cap ends a loop that never submits.
 
 ---
 
@@ -448,7 +449,7 @@ python -m eval --out eval/report.json
 7. **`bet_slips` is declared in the state and nothing fills it.** `FairlineState` carries a `list[BetSlip]`, `routes.py` initialises it to `[]`, and no node writes or reads it. There is no bet-slip stage and no code that submits anything to a book, which is why the pipeline ends at `validate_agent`. The README used to draw "Bet slips prepared" as a node and describe the gate as guarding it. The type stays because it is on the checkpoint allowlist and costs nothing there, but treat it as a placeholder rather than a feature.
 
 8. **There is no evidence yet that the loop picks better than the single call it replaced.** Production runs no model and the record page is seeded, so no graded pick came out of the loop. The recorded run shows the loop completing, nothing about whether its picks are better. Closing line value over real runs would settle it, and that data does not exist yet.
-9. **The figure check traces percentages and signed American prices, nothing else.** The submit check matches each percentage and each three-digit-or-longer signed price in a rationale and its risk flags against the brief and the tool results. Records, rest days, times and every directional or narrative claim pass untraced. In the committed recording's Buffalo pick, the rationale reads Pinnacle's move from +125 to +115 as sharp action on Buffalo, while one of its risk flags reads the same move as a line moving against Buffalo, and both pass. The same rationale says "KC is 3-2 on shorter rest" when the brief gives Kansas City 7 days of rest to Buffalo's 4, and that passes too.
+9. **The figure check traces percentages and signed American prices, nothing else.** The submit check matches each percentage and each three-digit-or-longer signed price in a rationale and its risk flags against the brief and the tool results. Records, rest days, times and every directional or narrative claim pass untraced. In the committed recording's Buffalo pick, the rationale reads Pinnacle's move from +125 to +115 as sharp action on Buffalo, while one of its risk flags reads the same move as a line moving against Buffalo, and both pass. The same rationale says "KC is 3-2 on shorter rest" when the brief gives Kansas City 7 days of rest to Buffalo's 4, and that passes too. A figure traces if it appears anywhere in the brief or a tool result, for any game, and a percentage's sign is not compared.
 
 Another 31 are written up in [docs/known-limitations.md](docs/known-limitations.md),
 mostly per-sport data-source caveats. They are real and they are listed; they just
