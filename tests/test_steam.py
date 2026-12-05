@@ -285,6 +285,35 @@ async def test_create_candidates_flags_lagging_retail_books(session_factory):
     assert cand.edge_pct > 0.02
 
 
+async def test_a_retail_price_at_another_point_is_not_stale(session_factory):
+    from fairline.steam import create_steam_candidates
+
+    event = await _steam_event(session_factory)
+    async with session_factory() as session:
+        session.add(_retail_row("draftkings", price=-105, point=-3.0))
+        await session.commit()
+
+    assert await create_steam_candidates(session_factory, [event], [_upcoming_game()]) == 0
+
+
+async def test_a_moneyline_steam_move_still_flags_a_lagging_book(session_factory):
+    from fairline.steam import create_steam_candidates, scan_recent_steam
+
+    async with session_factory() as session:
+        session.add_all(_rows(NOW - timedelta(minutes=8), point_a=None, point_b=None, market="h2h"))
+        session.add_all(_rows(NOW, price_a=-135, price_b=115, point_a=None, point_b=None, market="h2h"))
+        await session.commit()
+    [event] = await scan_recent_steam(session_factory)
+    assert event.new_point is None
+
+    async with session_factory() as session:
+        session.add(LineSnapshot(game_id="game-1", sport="americanfootball_nfl", book="draftkings", market="h2h",
+                                 outcome="Kansas City Chiefs", price=-105, point=None, captured_at=NOW))
+        await session.commit()
+
+    assert await create_steam_candidates(session_factory, [event], [_upcoming_game()]) == 1
+
+
 async def test_create_candidates_does_not_duplicate_pending(session_factory):
     from fairline.db.models import SteamCandidate
     from fairline.steam import create_steam_candidates

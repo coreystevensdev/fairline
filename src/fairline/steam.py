@@ -296,6 +296,7 @@ async def create_steam_candidates(
                             LineSnapshot.game_id == event.game_id,
                             LineSnapshot.market == event.market,
                             LineSnapshot.outcome == event.outcome,
+                            LineSnapshot.point == event.new_point,
                             LineSnapshot.book.in_(RETAIL_BOOKS),
                             LineSnapshot.captured_at == latest_stamp,
                         )
