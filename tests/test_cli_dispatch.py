@@ -21,6 +21,7 @@ DISPATCH = [
     (["settle"], "_settle", (30, "americanfootball_nfl")),
     (["grade"], "_grade", (3, "americanfootball_nfl")),
     (["seed-demo"], "_seed_demo", (False,)),
+    (["record-demo", "--out", "/tmp/run.json"], "_record_demo", ("/tmp/run.json",)),
     (
         ["create-user", "--email", "marcus@example.com"],
         "_create_user",

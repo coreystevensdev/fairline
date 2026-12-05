@@ -24,18 +24,28 @@ pick the model asked for, and it is the most useful thing on the page.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command
 
+from fairline import cost
 from fairline.agents.odds import fair_lines_for
-from fairline.graph import _hitl_review, checkpoint_serde
-from fairline.agents.pick import build_candidates
+from fairline.agents.pick import TOOLS_BY_NAME, _brief, _model, build_candidates, offered_tools, pick_agent
+from fairline.agents.pick_tools import pick_tools
 from fairline.agents.validate import validate_agent
+from fairline.db.models import GameResult, LineSnapshot
+from fairline.graph import _hitl_review, _route_after_pick_agent, _route_after_pick_tools, checkpoint_serde
+from fairline.injuries import injury_margin_adjustment
+from fairline.sim import sim_agent
+from fairline.steam import has_snapshots
+from fairline.trends import trends_agent
 from fairline.state import (
     BookmakerOdds,
     FairlineState,
@@ -63,9 +73,10 @@ def _game(
     game_id: str,
     home: str,
     away: str,
-    hours: int,
+    kickoff: datetime,
     sharp: tuple[int, int],
     retail: list[tuple[str, str, int, int]],
+    totals: tuple[float, dict[str, tuple[int, int]]] | None = None,
 ) -> GameSnapshot:
     books = [
         BookmakerOdds(
@@ -98,24 +109,40 @@ def _game(
                 ],
             )
         )
+    if totals is not None:
+        line, prices = totals
+        for key, (over, under) in prices.items():
+            next(b for b in books if b.key == key).markets.append(
+                MarketOdds(
+                    key="totals",
+                    outcomes=[
+                        Outcome(name="Over", price=over, point=line),
+                        Outcome(name="Under", price=under, point=line),
+                    ],
+                )
+            )
     return GameSnapshot(
         game_id=game_id,
         sport="americanfootball_nfl",
         home_team=home,
         away_team=away,
-        commence_time=datetime.now(timezone.utc) + timedelta(hours=hours),
+        commence_time=kickoff,
         bookmakers=books,
     )
 
 
-def demo_games() -> list[GameSnapshot]:
-    """Three games as the odds feed would have returned them."""
+def demo_games(anchor: datetime | None = None) -> list[GameSnapshot]:
+    """Three games as the odds feed would have returned them.
+
+    Kickoffs count from the anchor, or from now when there is none.
+    """
+    start = anchor or datetime.now(timezone.utc)
     return [
         _game(
             "demo-nfl-kc-buf",
             "Kansas City Chiefs",
             "Buffalo Bills",
-            _FIRST_KICKOFF_HOURS,
+            start + timedelta(hours=_FIRST_KICKOFF_HOURS),
             sharp=(-130, 115),
             retail=[("draftkings", "DraftKings", -125, 105), ("fanduel", "FanDuel", -128, 140)],
         ),
@@ -123,7 +150,7 @@ def demo_games() -> list[GameSnapshot]:
             "demo-nfl-dal-phi",
             "Dallas Cowboys",
             "Philadelphia Eagles",
-            _FIRST_KICKOFF_HOURS + 3,
+            start + timedelta(hours=_FIRST_KICKOFF_HOURS + 3),
             sharp=(105, -125),
             retail=[("draftkings", "DraftKings", 135, -130), ("betmgm", "BetMGM", 120, -135)],
         ),
@@ -131,9 +158,11 @@ def demo_games() -> list[GameSnapshot]:
             "demo-nfl-sea-sf",
             "Seattle Seahawks",
             "San Francisco 49ers",
-            _FIRST_KICKOFF_HOURS + 6,
+            start + timedelta(hours=_FIRST_KICKOFF_HOURS + 6),
             sharp=(145, -165),
             retail=[("fanduel", "FanDuel", 150, -170), ("draftkings", "DraftKings", 148, -168)],
+            # the only outdoor game on the slate, so the only one the wind reaches
+            totals=(41.5, {"pinnacle": (-108, -112), "draftkings": (-105, -115), "fanduel": (-110, -110)}),
         ),
     ]
 
@@ -245,3 +274,172 @@ async def resume_run(run_id: str, approved_ids: list[str]) -> list[dict]:
         }
         for ap in values.get("approved_picks", [])
     ]
+
+
+# The recorded pick step. Everything below is fixed input: the same slate, history,
+# weather and injuries on any day, so a recording stays comparable to a replay.
+DEMO_ANCHOR = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+RECORDING_PATH = Path(__file__).with_name("demo_run.json")
+
+_NFL = "americanfootball_nfl"
+
+DEMO_WEATHER = {"demo-nfl-sea-sf": {"wind_mph": 22.0, "temp_f": 41.0, "precip_prob": 30}}
+
+# Made-up players. Positions are ones the NFL table prices.
+DEMO_INJURY_ENTRIES: dict[str, list[dict]] = {
+    "Buffalo Bills": [
+        {"player": "Marcus Veldt", "position": "WR", "status": "Out"},
+        {"player": "Tyrell Oakes", "position": "RB", "status": "Questionable"},
+    ],
+    "Kansas City Chiefs": [{"player": "Dale Pruitt", "position": "TE", "status": "Questionable"}],
+    "Seattle Seahawks": [{"player": "Wes Harlan", "position": "RB", "status": "Out"}],
+}
+
+
+def demo_injuries() -> dict:
+    out = {}
+    for team, entries in DEMO_INJURY_ENTRIES.items():
+        adjustment, notes = injury_margin_adjustment(_NFL, entries)
+        out[team] = {"adjustment": adjustment, "notes": notes}
+    return out
+
+
+# Sharp and retail books earlier in the day. Pinnacle moved on kc-buf and DraftKings
+# followed. FanDuel never did, which is the stale number the trail should find.
+_EARLIER_PRICES = {
+    ("demo-nfl-kc-buf", "pinnacle", "Kansas City Chiefs"): -140,
+    ("demo-nfl-kc-buf", "pinnacle", "Buffalo Bills"): 125,
+    ("demo-nfl-kc-buf", "draftkings", "Kansas City Chiefs"): -135,
+    ("demo-nfl-kc-buf", "draftkings", "Buffalo Bills"): 115,
+}
+
+
+def demo_snapshots() -> list[dict]:
+    rows = []
+    for stamp in (DEMO_ANCHOR - timedelta(hours=2), DEMO_ANCHOR):
+        for game in demo_games(DEMO_ANCHOR):
+            for book in game.bookmakers:
+                for market in book.markets:
+                    for o in market.outcomes:
+                        price = o.price
+                        if stamp < DEMO_ANCHOR:
+                            price = _EARLIER_PRICES.get((game.game_id, book.key, o.name), price)
+                        rows.append(
+                            {
+                                "game_id": game.game_id,
+                                "sport": game.sport,
+                                "book": book.key,
+                                "market": market.key,
+                                "outcome": o.name,
+                                "price": price,
+                                "point": o.point,
+                                "captured_at": stamp,
+                            }
+                        )
+    return rows
+
+
+# offset from the anchor, home, away, home score, away score, home spread, total.
+# Buffalo's last game is four days before kc-buf kicks off, every other team's is a week out.
+_BUFFALO_LAST = timedelta(hours=_FIRST_KICKOFF_HOURS) - timedelta(days=4)
+_RESULTS = [
+    (timedelta(days=-35), "Buffalo Bills", "Kansas City Chiefs", 27, 24, -1.5, 47.5),
+    (timedelta(days=-35), "Seattle Seahawks", "Philadelphia Eagles", 24, 20, -2.5, 43.5),
+    (timedelta(days=-35), "Dallas Cowboys", "Seattle Seahawks", 17, 21, -3.0, 44.5),
+    (timedelta(days=-28), "Kansas City Chiefs", "Seattle Seahawks", 27, 20, -6.5, 45.5),
+    (timedelta(days=-28), "Buffalo Bills", "Dallas Cowboys", 31, 17, -7.0, 46.5),
+    (timedelta(days=-28), "Philadelphia Eagles", "San Francisco 49ers", 23, 20, -1.5, 44.5),
+    (timedelta(days=-21), "Seattle Seahawks", "Dallas Cowboys", 17, 24, -1.0, 43.5),
+    (timedelta(days=-21), "San Francisco 49ers", "Kansas City Chiefs", 24, 21, -2.0, 47.5),
+    (timedelta(days=-21), "Philadelphia Eagles", "Buffalo Bills", 20, 27, 1.5, 48.5),
+    (timedelta(days=-14), "Dallas Cowboys", "San Francisco 49ers", 28, 24, -1.5, 46.5),
+    (timedelta(days=-14), "Kansas City Chiefs", "Philadelphia Eagles", 31, 17, -4.0, 46.5),
+    (timedelta(days=-14), "Seattle Seahawks", "Buffalo Bills", 14, 24, 3.0, 44.5),
+    (timedelta(days=-7), "Dallas Cowboys", "Kansas City Chiefs", 20, 23, 2.5, 47.5),
+    (timedelta(days=-7), "Philadelphia Eagles", "Seattle Seahawks", 27, 24, -3.5, 45.5),
+    (timedelta(days=-7), "San Francisco 49ers", "Arizona Cardinals", 30, 13, -9.5, 44.5),
+    (_BUFFALO_LAST, "Buffalo Bills", "Miami Dolphins", 28, 14, -4.5, 46.5),
+]
+
+
+def demo_results() -> list[dict]:
+    return [
+        {
+            "game_id": f"demo-result-{n:02d}",
+            "sport": _NFL,
+            "home_team": home,
+            "away_team": away,
+            "commence_time": DEMO_ANCHOR + offset,
+            "home_score": home_score,
+            "away_score": away_score,
+            "closing_spread_home": spread,
+            "closing_total": total,
+        }
+        for n, (offset, home, away, home_score, away_score, spread, total) in enumerate(_RESULTS, 1)
+    ]
+
+
+async def load_demo_history(session_factory) -> None:
+    async with session_factory() as session:
+        session.add_all(LineSnapshot(**row) for row in demo_snapshots())
+        session.add_all(GameResult(**row) for row in demo_results())
+        await session.commit()
+
+
+async def demo_research(session_factory) -> dict:
+    """The state the pick step starts from, built the way the graph builds it."""
+    games = demo_games(DEMO_ANCHOR)
+    state: dict = {
+        "sport": _NFL,
+        "games": games,
+        "fair_lines": fair_lines_for(games),
+        "game_weather": DEMO_WEATHER,
+        "team_injuries": demo_injuries(),
+        "sim_lines": [],
+    }
+    state.update(await trends_agent(state, session_factory))
+    state.update(await sim_agent(state, session_factory))
+    return state
+
+
+async def record_run(session_factory, previous: dict | None = None) -> dict:
+    """Run the real pick loop on the demo research and return it as a recording."""
+    state = await demo_research(session_factory)
+    has_history = await has_snapshots(session_factory, [g.game_id for g in state["games"]])
+    names = offered_tools(state, has_history)
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "brief": _brief(state),
+                "tools": [TOOLS_BY_NAME[n] for n in names],
+                "history": demo_snapshots(),
+                "weather": DEMO_WEATHER,
+                "injuries": DEMO_INJURY_ENTRIES,
+            },
+            sort_keys=True,
+            default=str,
+        ).encode()
+    ).hexdigest()
+    attempt = previous["attempt"] + 1 if previous and previous["fingerprint"] == fingerprint else 1
+
+    spent_before = cost.generation_cap.monthly_spend
+    # The graph's loop, minus the graph: each node returns the whole transcript and the last value wins.
+    while True:
+        state.update(await pick_agent(state, session_factory))
+        if _route_after_pick_agent(state) != "pick_tools":
+            break
+        state.update(await pick_tools(state, session_factory))
+        if _route_after_pick_tools(state) != "pick_agent":
+            break
+
+    return {
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "model": _model(),
+        "attempt": attempt,
+        "fingerprint": fingerprint,
+        "tool_names": names,
+        "sim_lines": [sl.model_dump(mode="json") for sl in state["sim_lines"]],
+        "messages": state.get("pick_messages", []),
+        "error": state.get("error"),
+        "cost_usd": cost.generation_cap.monthly_spend - spent_before,
+    }
