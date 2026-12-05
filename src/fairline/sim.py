@@ -106,20 +106,31 @@ def poisson_win_probability(lam_home: float, lam_away: float) -> float:
 
 
 def poisson_cover_probability(lam_home: float, lam_away: float, home_point: float) -> float:
-    """P(home margin + home_point > 0) on the double-Poisson grid."""
+    """P(home margin + home_point > 0) on the double-Poisson grid.
+
+    Conditioned on no push, like the market's no-vig probabilities.
+    """
     home_p = [_poisson_pmf(lam_home, k) for k in range(_POISSON_GRID)]
     away_p = [_poisson_pmf(lam_away, k) for k in range(_POISSON_GRID)]
-    cover = 0.0
+    cover = lose = 0.0
     for h in range(_POISSON_GRID):
         for a in range(_POISSON_GRID):
-            if (h - a) + home_point > 0:
+            margin = (h - a) + home_point
+            if margin > 0:
                 cover += home_p[h] * away_p[a]
-    return cover
+            elif margin < 0:
+                lose += home_p[h] * away_p[a]
+    return cover / (cover + lose)
 
 
 def poisson_over_probability(lam_total: float, line: float) -> float:
-    """P(total > line); the total of independent Poissons is Poisson."""
+    """P(total > line); the total of independent Poissons is Poisson.
+
+    Conditioned on no push, like the market's no-vig probabilities.
+    """
     cdf = sum(_poisson_pmf(lam_total, k) for k in range(int(line) + 1))
+    if float(line).is_integer():
+        return (1.0 - cdf) / (1.0 - _poisson_pmf(lam_total, int(line)))
     return 1.0 - cdf
 
 

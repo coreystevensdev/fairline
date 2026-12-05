@@ -395,6 +395,24 @@ class TestSportModels:
         p = poisson_cover_probability(3.5, 2.5, -1.5)
         assert 0.25 < p < 0.55
 
+    def test_puck_line_sides_sum_to_one_at_a_whole_number(self):
+        from fairline.sim import poisson_cover_probability
+
+        home = poisson_cover_probability(3.5, 2.5, -1.0)
+        away = poisson_cover_probability(2.5, 3.5, 1.0)
+        assert home + away == pytest.approx(1.0, abs=1e-9)
+
+    def test_a_whole_number_total_is_conditioned_on_no_push(self):
+        import math
+
+        from fairline.sim import poisson_over_probability
+
+        def pmf(k):
+            return math.exp(-6.0) * 6.0**k / math.factorial(k)
+
+        under = sum(pmf(k) for k in range(6)) / (1 - pmf(6))
+        assert poisson_over_probability(6.0, 6.0) + under == pytest.approx(1.0, abs=1e-9)
+
 
 async def test_sim_agent_covers_nba_with_normal_family(session_factory):
     async with session_factory() as session:
