@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 from rolling_cost_cap import CostCap
@@ -39,6 +40,6 @@ def call_cost(input_tokens: int, output_tokens: int) -> float:
     )
 
 
-def worst_case(prompt: str) -> float:
+def worst_case(request: dict) -> float:
     """The most this call could be billed, for asking before paying."""
-    return call_cost(len(prompt) // 4, MAX_OUTPUT_TOKENS)
+    return call_cost(len(json.dumps(request)) // 4, MAX_OUTPUT_TOKENS)

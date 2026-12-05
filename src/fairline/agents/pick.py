@@ -1,7 +1,7 @@
 """PickAgent node.
 
-Uses Claude with a forced `submit_picks` tool call to generate structured
-pick recommendations. Blends the sharp fair probability with any simulation
+Claude works the slate over several turns, checking prices through tools, and
+ends by calling `submit_picks`. pick_tools answers each turn. Blends the sharp fair probability with any simulation
 adjustment and computes edge vs. the best retail price quoted at the sharp
 book's point.
 
@@ -14,17 +14,20 @@ Claude never sees: raw API responses, user PII, or financial balances.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
 from typing import NamedTuple
 
 import anthropic
+from anthropic.types import Message
 
 from fairline import cost
 from fairline.agents.odds import book_points
 from fairline.clients.odds_api import RETAIL_BOOKS
 from fairline.sim import SCENARIOS
+from fairline.steam import has_snapshots
 from fairline.state import (
     FairLine,
     GameSnapshot,
@@ -41,8 +44,18 @@ _MIN_EDGE_PCT = 0.02  # only surface picks with at least 2% edge
 
 _MARKETS = ["h2h", "spreads", "totals"]
 
+# Each turn is two graph steps (pick_agent, pick_tools), so a run makes at most 13
+# loop steps. The turn cap is what ends a loop that never submits.
 MAX_PICK_TURNS = 6
 MAX_CALLS_PER_TURN = 8
+
+_CLOSING = (
+    "Use the tools to check what you need before you pick. Check a side with price_check before you submit it, "
+    "and name each pick's side exactly as price_check prints it, inside the quotes.\n"
+    "Any percentage or American price you quote in a rationale or risk flag has to appear in this brief "
+    "or in a tool result, or the submit is rejected.\n"
+    "Call submit_picks once with all your picks. An empty list passes on the slate."
+)
 
 
 def _closed(properties: dict) -> dict:
@@ -342,19 +355,36 @@ def _build_prompt(
         "- Rationale must explain WHY this line has edge, not just describe the matchup.\n"
         "- Only recommend picks where there is genuine reason to believe the market is mispriced.\n\n"
         "Games:\n" + "\n\n".join(sections) + "\n\n"
-        "Use the submit_picks tool to return your analysis."
     )
 
 
-def _call_model(prompt: str):
+def _brief(state: FairlineState) -> str:
+    return (
+        _build_prompt(
+            state["games"],
+            state["fair_lines"],
+            state.get("team_trends"),
+            state.get("game_weather"),
+            state.get("team_injuries"),
+            state.get("team_stats"),
+            state.get("steam_signal"),
+        )
+        + _CLOSING
+    )
+
+
+def _model() -> str:
+    return os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6")
+
+
+def _call_model(request: dict) -> Message:
     """Split out so the guard around it can be tested without a live key."""
     client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
     return client.messages.create(
-        model=os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6"),
+        model=_model(),
         max_tokens=cost.MAX_OUTPUT_TOKENS,
-        tools=[SUBMIT_PICKS_TOOL],
-        tool_choice={"type": "any"},
-        messages=[{"role": "user", "content": prompt}],
+        tool_choice={"type": "auto"},
+        **request,
     )
 
 
@@ -428,8 +458,8 @@ def build_candidates(
     return candidates
 
 
-async def pick_agent(state: FairlineState) -> dict:
-    """Generate pick candidates using Claude. Returns picks to the state for HITL review."""
+async def pick_agent(state: FairlineState, session_factory=None) -> dict:
+    """One model turn. pick_tools answers it and the graph comes back until a submit is accepted."""
     games = state.get("games", [])
     fair_lines = state.get("fair_lines", [])
 
@@ -437,19 +467,28 @@ async def pick_agent(state: FairlineState) -> dict:
         logger.info("pick_agent: no games or fair lines -- skipping")
         return {"candidates": [], "error": None}
 
-    prompt = _build_prompt(
-        games,
-        fair_lines,
-        state.get("team_trends"),
-        state.get("game_weather"),
-        state.get("team_injuries"),
-        state.get("team_stats"),
-        state.get("steam_signal"),
-    )
+    turns = state.get("pick_turns", 0)
+    if turns >= MAX_PICK_TURNS:
+        return {
+            "candidates": [],
+            "error": f"Claude reached the {MAX_PICK_TURNS}-turn limit without an accepted submit_picks, so no picks were generated.",
+        }
+
+    if turns == 0:
+        has_history = session_factory is not None and await has_snapshots(
+            session_factory, [g.game_id for g in games]
+        )
+        names = offered_tools(state, has_history)
+        transcript = [{"role": "user", "content": _brief(state)}]
+    else:
+        names = state["pick_tool_names"]
+        transcript = state["pick_messages"]
+
+    request = {"tools": [TOOLS_BY_NAME[n] for n in names], "messages": transcript}
 
     # Estimated, not probed with zero: the budget layer tests spend + cost, so a
     # zero probe cannot refuse until the budget is already overspent.
-    verdict = cost.generation_cap.check(cost.worst_case(prompt))
+    verdict = cost.generation_cap.check(cost.worst_case(request))
     if not verdict.allowed:
         logger.warning("pick_agent: refused, cap tripped on %s (spent %.4f)",
                        verdict.trip, verdict.monthly_spend)
@@ -461,7 +500,7 @@ async def pick_agent(state: FairlineState) -> dict:
             ),
         }
 
-    resp = _call_model(prompt)
+    resp = await asyncio.to_thread(_call_model, request)
 
     # Reached for directly. A missing usage block should take the run down, not
     # quietly skip the ledger write and leave the cap counting a budget nobody
@@ -473,12 +512,17 @@ async def pick_agent(state: FairlineState) -> dict:
         logger.warning("pick_agent: that call tripped %s at %.4f",
                        decision.trip, decision.observed)
 
-    tool_block = next((b for b in resp.content if b.type == "tool_use" and b.name == "submit_picks"), None)
-    if not tool_block:
-        logger.warning("pick_agent: Claude did not call submit_picks")
-        return {"candidates": [], "error": "Claude did not call submit_picks"}
-
-    raw_picks = tool_block.input.get("picks", [])
-    candidates = build_candidates(state, games, fair_lines, raw_picks)
-    logger.info("pick_agent: generated %d candidates", len(candidates))
-    return {"candidates": candidates, "error": None}
+    turn = {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in resp.content]}
+    out = {
+        "pick_messages": [*transcript, turn],
+        "pick_turns": turns + 1,
+        "pick_tool_names": names,
+        "error": None,
+    }
+    if resp.stop_reason in ("refusal", "max_tokens"):
+        out["candidates"] = []
+        out["error"] = (
+            f"Claude's turn ended with stop_reason {resp.stop_reason}, "
+            "so nothing from it ran and no picks were generated."
+        )
+    return out

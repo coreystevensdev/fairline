@@ -164,6 +164,35 @@ def test_the_round_trip_is_silent():
     assert unregistered == [], [str(w.message) for w in unregistered]
 
 
+def test_a_finished_loop_round_trips():
+    """The transcript is plain dicts and lists, so this guards the shape the
+    serializer has to hand back unchanged between the loop's steps."""
+    call = {"type": "tool_use", "id": "t1", "name": "price_check", "input": {"game_id": "g", "market": "h2h"}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "priced", "is_error": False}
+    submit = {"type": "tool_use", "id": "t2", "name": "submit_picks", "input": {"picks": []}}
+    state = {
+        **_full_state(),
+        "pick_messages": [
+            {"role": "user", "content": "the brief"},
+            {"role": "assistant", "content": [call]},
+            {"role": "user", "content": [result]},
+            {"role": "assistant", "content": [submit]},
+        ],
+        "pick_turns": 2,
+        "pick_tool_names": ["price_check", "submit_picks"],
+        "sim_scenarios": {"g": {"as_reported": {"h2h": {"H": 0.55, "A": 0.45}}}},
+    }
+    serde = checkpoint_serde()
+    blob = serde.dumps_typed(state)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        restored = serde.loads_typed(blob)
+
+    assert restored == state
+    assert [w for w in caught if "unregistered type" in str(w.message)] == []
+
+
 def _refuses_outsiders(serde) -> bool:
     restored = serde.loads_typed(serde.dumps_typed({"x": Smuggled(value=1)}))
     return isinstance(restored["x"], dict)

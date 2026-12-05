@@ -461,27 +461,26 @@ def test_a_bad_sim_weight_env_var_falls_back_to_the_default():
         assert _sim_weight() == 0.4
 
 
-def test_call_model_sends_the_tool_and_the_configured_model():
+def test_call_model_sends_the_request_with_auto_tool_choice():
     import os
     from unittest.mock import patch
 
     from fairline.agents import pick as pick_mod
 
-    sent = {}
-
-    def capture(**kwargs):
-        sent.update(kwargs)
-        return "response"
+    messages = [{"role": "user", "content": "brief"}]
 
     with (
         patch.object(pick_mod.anthropic, "Anthropic") as MockClient,
         patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDE_MODEL": "claude-test"}),
     ):
-        MockClient.return_value.messages.create.side_effect = capture
-        assert pick_mod._call_model("prompt text") == "response"
+        create = MockClient.return_value.messages.create
+        create.return_value = "response"
+        assert pick_mod._call_model({"tools": [SUBMIT_PICKS_TOOL], "messages": messages}) == "response"
 
-    # Split out so the cost guard round it can be tested without a live key,
-    # which left the call itself untested.
-    assert sent["model"] == "claude-test"
-    assert sent["tools"] == [pick_mod.SUBMIT_PICKS_TOOL]
-    assert sent["max_tokens"] == pick_mod.cost.MAX_OUTPUT_TOKENS
+    create.assert_called_once_with(
+        model="claude-test",
+        max_tokens=pick_mod.cost.MAX_OUTPUT_TOKENS,
+        tool_choice={"type": "auto"},
+        tools=[SUBMIT_PICKS_TOOL],
+        messages=messages,
+    )
