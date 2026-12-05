@@ -281,6 +281,11 @@ class TestPricedAtTheSharpPoint:
         game = _retail_game([_over(120, 44.5)])
         assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
 
+    def test_a_retail_quote_with_no_point_is_not_a_price_either(self):
+        """None equals None in the point match, so only the fail-closed rule keeps this side unpriced."""
+        game = _retail_game([_over(120, None)])
+        assert build_candidates({}, [game], [_totals_fl()], [_pick("Over 44.5")]) == []
+
     def test_a_moneyline_prices_with_no_point_anywhere(self):
         game = _retail_game([BookmakerOdds(key="draftkings", title="DK", markets=[MarketOdds(key="h2h", outcomes=[
             Outcome(name="Kansas City Chiefs", price=-110), Outcome(name="Las Vegas Raiders", price=-110)])])])
