@@ -12,7 +12,7 @@ from datetime import datetime
 import httpx
 import pytest
 
-from fairline.agents.odds import best_sharp_book, odds_agent, _derive_fair_line
+from fairline.agents.odds import best_sharp_book, book_points, odds_agent, _derive_fair_line
 from fairline.state import (
     BookmakerOdds,
     GameSnapshot,
@@ -214,3 +214,48 @@ def test_fair_lines_for_skips_a_game_with_no_sharp_book(caplog):
     # is the same either way. The warning is the only thing this guard
     # uniquely causes, and it is what tells an operator why a game vanished.
     assert any("no sharp-line reference" in r.message for r in caplog.records)
+
+
+def _pointed_game() -> GameSnapshot:
+    kc, lv = "Kansas City Chiefs", "Las Vegas Raiders"
+
+    def spreads(kc_point: float) -> MarketOdds:
+        return MarketOdds(
+            key="spreads",
+            outcomes=[
+                Outcome(name=kc, price=-110, point=kc_point),
+                Outcome(name=lv, price=-110, point=-kc_point),
+            ],
+        )
+
+    moneyline = MarketOdds(
+        key="h2h", outcomes=[Outcome(name=kc, price=-160), Outcome(name=lv, price=140)]
+    )
+    return GameSnapshot(
+        game_id="pointed-game-1",
+        sport="americanfootball_nfl",
+        home_team=kc,
+        away_team=lv,
+        commence_time=datetime(2026, 1, 15, 20, 0),
+        bookmakers=[
+            BookmakerOdds(key="pinnacle", title="Pinnacle", markets=[spreads(-3.5), moneyline]),
+            BookmakerOdds(key="draftkings", title="DraftKings", markets=[spreads(-3.0)]),
+        ],
+    )
+
+
+def test_book_points_reads_one_books_market():
+    game = _pointed_game()
+    assert book_points(game, "spreads", "pinnacle") == {"Kansas City Chiefs": -3.5, "Las Vegas Raiders": 3.5}
+    assert book_points(game, "spreads", "draftkings") == {"Kansas City Chiefs": -3.0, "Las Vegas Raiders": 3.0}
+
+
+def test_book_points_is_empty_without_the_book_or_the_market():
+    game = _pointed_game()
+    assert book_points(game, "spreads", None) == {}
+    assert book_points(game, "spreads", "fanduel") == {}
+    assert book_points(game, "totals", "pinnacle") == {}
+
+
+def test_book_points_leaves_out_moneyline_outcomes():
+    assert book_points(_pointed_game(), "h2h", "pinnacle") == {}
