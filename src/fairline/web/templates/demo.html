@@ -94,6 +94,8 @@
 <p class="subhead">The recorded run ended without an accepted <code>submit_picks</code>, so nothing was priced: {{ error }}</p>
 {% elif submitted %}
 <p class="subhead">Nothing was dropped. Every submitted pick cleared the 2% edge floor at the best retail price.</p>
+{% else %}
+<p class="subhead">Claude passed on the slate and submitted no picks, so there was nothing to price.</p>
 {% endif %}
 
 <h2>Your turn</h2>

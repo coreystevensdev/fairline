@@ -182,6 +182,14 @@ def test_a_failed_recording_says_it_priced_nothing(client, write_recording):
     assert "Nothing was dropped" not in text
 
 
+def test_a_recording_that_passed_on_the_slate_says_so(client, write_recording):
+    write_recording(picks=[])
+    text = client.get("/demo").text
+    assert "passed on the slate" in text
+    assert "Nothing was dropped" not in text
+    assert "ended without an accepted" not in text
+
+
 def test_the_page_says_when_nothing_was_dropped(client, write_recording):
     write_recording(picks=[BUFFALO, DALLAS])
     resp = client.get("/demo")
