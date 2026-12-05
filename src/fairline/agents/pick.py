@@ -2,7 +2,8 @@
 
 Uses Claude with a forced `submit_picks` tool call to generate structured
 pick recommendations. Blends the sharp fair probability with any simulation
-adjustment and computes edge vs. the best available retail price.
+adjustment and computes edge vs. the best retail price quoted at the sharp
+book's point.
 
 Claude sees: game metadata, fair lines, and whatever the research nodes left on
 the state: team_trends, game_weather, team_injuries, team_stats, steam_signal.
@@ -16,10 +17,12 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from typing import NamedTuple
 
 import anthropic
 
 from fairline import cost
+from fairline.agents.odds import book_points
 from fairline.clients.odds_api import RETAIL_BOOKS
 from fairline.state import (
     FairLine,
@@ -47,16 +50,13 @@ _SUBMIT_PICKS_TOOL = {
                         "game_id": {"type": "string"},
                         "market": {"type": "string"},
                         "selection": {"type": "string"},
-                        "best_book": {"type": "string"},
-                        "best_price": {"type": "integer"},
                         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                         "rationale": {"type": "string"},
                         "risk_flags": {"type": "array", "items": {"type": "string"}},
                     },
-                    "required": ["game_id", "market", "selection", "best_book", "best_price", "confidence", "rationale"],
+                    "required": ["game_id", "market", "selection", "confidence", "rationale"],
                 },
             },
-            "analyst_notes": {"type": "string"},
         },
         "required": ["picks"],
     },
@@ -88,8 +88,20 @@ def _sim_probability(
     return None
 
 
-def _best_retail_price(game: GameSnapshot, market_key: str, selection: str) -> tuple[str, int] | None:
-    """Find the best American price for a selection across retail books."""
+def _side_sim_probability(
+    sim_lines: list[SimLine], game: GameSnapshot, market: str, outcomes: list[str], idx: int
+) -> float | None:
+    own = _sim_probability(sim_lines, game, market, outcomes[idx])
+    if own is None and len(outcomes) == 2:
+        other = _sim_probability(sim_lines, game, market, outcomes[1 - idx])
+        return None if other is None else 1 - other
+    return own
+
+
+def _best_retail_price(
+    game: GameSnapshot, market_key: str, outcome_name: str, point: float | None
+) -> tuple[str, int] | None:
+    """Best American price for the outcome at exactly this point (None for h2h)."""
     best_book, best_price = None, None
     for bm in game.bookmakers:
         if bm.key not in RETAIL_BOOKS:
@@ -98,7 +110,7 @@ def _best_retail_price(game: GameSnapshot, market_key: str, selection: str) -> t
         if not mkt:
             continue
         for outcome in mkt.outcomes:
-            if outcome.name == selection:
+            if outcome.name == outcome_name and outcome.point == point:
                 # Higher American odds = better price
                 if best_price is None or outcome.price > best_price:
                     best_book = bm.key
@@ -106,6 +118,49 @@ def _best_retail_price(game: GameSnapshot, market_key: str, selection: str) -> t
     if best_book and best_price is not None:
         return best_book, best_price
     return None
+
+
+def _selection_label(market: str, outcome: str, point: float | None) -> str:
+    if point is None:
+        return outcome
+    return f"{outcome} {point:g}" if market == "totals" else f"{outcome} {point:+g}"
+
+
+class SidePrice(NamedTuple):
+    outcome: str
+    point: float | None
+    label: str
+    sharp_prob: float
+    sim_prob: float | None
+    blended_prob: float
+    book: str | None
+    price: int | None
+    implied_prob: float | None
+    edge: float | None
+    ev: float | None
+
+    @property
+    def clears_floor(self) -> bool:
+        return self.edge is not None and self.edge >= _MIN_EDGE_PCT
+
+
+def price_side(game: GameSnapshot, fl: FairLine, idx: int, sim_lines: list[SimLine]) -> SidePrice:
+    outcome = fl.outcomes[idx]
+    point = book_points(game, fl.market, fl.source_book).get(outcome)
+    sharp_prob = fl.fair_probs[idx]
+    sim_prob = _side_sim_probability(sim_lines, game, fl.market, fl.outcomes, idx)
+    blended_prob = blend_probability(sharp_prob, sim_prob, _sim_weight())
+    label = _selection_label(fl.market, outcome, point)
+
+    # A spread or total with no sharp point has nothing to match a quote against.
+    retail = None if point is None and fl.market != "h2h" else _best_retail_price(game, fl.market, outcome, point)
+    if retail is None:
+        return SidePrice(outcome, point, label, sharp_prob, sim_prob, blended_prob,
+                         None, None, None, None, None)
+    book, price = retail
+    implied_prob = american_to_prob(price)
+    return SidePrice(outcome, point, label, sharp_prob, sim_prob, blended_prob, book, price,
+                     implied_prob, blended_prob - implied_prob, _compute_ev(blended_prob, price))
 
 
 def _compute_ev(blended_prob: float, american_price: int) -> float:
@@ -269,23 +324,14 @@ def build_candidates(
         idx = next((i for i, o in enumerate(fl.outcomes) if selection.startswith(o) or o in selection), None)
         if idx is None:
             continue
-        sharp_prob = fl.fair_probs[idx]
-        sim_prob = _sim_probability(state.get("sim_lines", []), game, market, fl.outcomes[idx])
-        blended_prob = blend_probability(sharp_prob, sim_prob, _sim_weight())
-
-        retail = _best_retail_price(game, market, fl.outcomes[idx])
-        if not retail:
-            retail_book, retail_price = rp.get("best_book", ""), rp.get("best_price", -110)
-        else:
-            retail_book, retail_price = retail
-
-        implied_prob = american_to_prob(retail_price)
-        edge_pct = blended_prob - implied_prob
-        if edge_pct < _MIN_EDGE_PCT:
-            logger.debug("pick_agent: skipping %s edge=%.1f%% < threshold", selection, edge_pct)
+        side = price_side(game, fl, idx, state.get("sim_lines", []))
+        if not side.clears_floor:
+            if side.edge is None:
+                logger.debug("pick_agent: skipping %s, no retail price at the sharp point", side.label)
+            else:
+                logger.debug("pick_agent: skipping %s edge=%.1f%% < threshold", side.label, side.edge * 100)
             continue
 
-        ev_pct = _compute_ev(blended_prob, retail_price)
         candidates.append(
             PickCandidate(
                 pick_id=str(uuid.uuid4()),
@@ -295,15 +341,15 @@ def build_candidates(
                 away_team=game.away_team,
                 commence_time=game.commence_time,
                 market=market,
-                selection=selection,
-                best_book=retail_book,
-                best_price=retail_price,
-                sharp_probability=sharp_prob,
-                sim_probability=sim_prob,
-                blended_probability=blended_prob,
-                implied_probability=implied_prob,
-                edge_pct=edge_pct,
-                ev_pct=ev_pct,
+                selection=side.label,
+                best_book=side.book,
+                best_price=side.price,
+                sharp_probability=side.sharp_prob,
+                sim_probability=side.sim_prob,
+                blended_probability=side.blended_prob,
+                implied_probability=side.implied_prob,
+                edge_pct=side.edge,
+                ev_pct=side.ev,
                 confidence=rp.get("confidence", "low"),
                 rationale=rp.get("rationale", ""),
                 risk_flags=rp.get("risk_flags", []),

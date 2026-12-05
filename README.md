@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![663 tests](https://img.shields.io/badge/tests-663-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![682 tests](https://img.shields.io/badge/tests-682-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
@@ -232,7 +232,7 @@ A broader defense-vs-position split fills part of that gap without needing per-g
 
 ### The simulation model
 
-The `sim_agent` node computes probabilities per sport before picks are generated, consuming everything upstream context provides: results-fit ratings, current-season scoring rates, kickoff-hour wind, and rest spots (NBA back-to-backs cost about two points of expected margin, NFL short weeks one, bounded at three). NFL and NBA use a Normal margin family (Elo-style points ratings, sigma 13.5 and 11.5); NHL and MLB are low-scoring count sports, so they use a double-Poisson scoring model built from team rates, with regulation ties split by relative strength since neither sport can end tied, and NHL back-to-backs shaving a quarter goal off the tired side. For NFL: Elo-style points-scale team ratings fit from stored game results (home-field advantage 2.0, ratings regress a third toward zero between seasons), a Normal margin model (sigma 13.5) for win and cover probabilities, and a totals model built from current-season team scoring rates (Normal, sigma 10) for over/under probabilities. All arithmetic is code over data; Claude is never asked to estimate a probability. Seed the ratings with history in one command:
+The `sim_agent` node computes probabilities per sport before picks are generated, consuming everything upstream context provides: results-fit ratings, current-season scoring rates, kickoff-hour wind, and rest spots (NBA back-to-backs cost about two points of expected margin, NFL short weeks one, bounded at three). NFL and NBA use a Normal margin family (Elo-style points ratings, sigma 13.5 and 11.5); NHL and MLB are low-scoring count sports, so they use a double-Poisson scoring model built from team rates, with regulation ties split by relative strength since neither sport can end tied, and NHL back-to-backs shaving a quarter goal off the tired side. Whole-number Poisson spreads and totals are conditioned on no push, the way the market's no-vig numbers are. For NFL: Elo-style points-scale team ratings fit from stored game results (home-field advantage 2.0, ratings regress a third toward zero between seasons), a Normal margin model (sigma 13.5) for win and cover probabilities, and a totals model built from current-season team scoring rates (Normal, sigma 10) for over/under probabilities. All arithmetic is code over data; Claude is never asked to estimate a probability. Seed the ratings with history in one command:
 
 ```bash
 python -m fairline backfill-nfl --seasons 2023 2024 2025
@@ -252,7 +252,7 @@ curl -s -X POST http://localhost:8000/api/runs \
       ]}' | jq
 ```
 
-The blend is sharp-dominant: `blended = 0.75 * sharp + 0.25 * sim` by default (`FAIRLINE_SIM_WEIGHT` overrides). Edge and EV are computed from the blended probability, so a sim that disagrees with the market changes which picks surface. Picks without a matching sim use the sharp line alone.
+The blend is sharp-dominant: `blended = 0.75 * sharp + 0.25 * sim` by default (`FAIRLINE_SIM_WEIGHT` overrides). Edge and EV are computed from the blended probability, so a sim that disagrees with the market changes which picks surface. Every side is priced at the sharp book's point, and a side no retail book deals there is dropped rather than priced at another number. A side with no sim line of its own takes the complement of the other side's line in a two-way market, and uses the sharp line alone only when neither side has one. A new away or Under pick now carries a sim probability whenever the sim wrote a line for the other side, so `clv.sim_clv_report` no longer files it under `no_sim`. Rows already recorded keep what they were recorded with.
 
 The weight is not a matter of taste; the sim has to earn it:
 
@@ -278,7 +278,7 @@ STEAM Kansas City Chiefs (spreads) -110 -> -125 point -2.5 -> -3.0 KEY prob +0.0
 
 Use `--once` under cron. Every poll costs one Odds API request per league; the quota math lives in Running a season.
 
-Steam events also become pick candidates: the watcher scans the same cycle's retail prices for books still at least 2 points of implied probability behind the new sharp number and queues them as pending candidates with the edge math attached. The queue is shared with the matchup agent (candidates carry a `source`); review and approve:
+Steam events also become pick candidates: the watcher scans the same cycle's retail prices for books still at least 2 points of implied probability behind the new sharp number and queues them as pending candidates with the edge math attached. Retail prices count only at the point the sharp book moved to, so a book still dealing the old number is not flagged: valuing that half point needs a push model the steam path does not have. The queue is shared with the matchup agent (candidates carry a `source`); review and approve:
 
 ```
 GET  /api/steam                      pending candidates, newest first
@@ -439,6 +439,6 @@ python -m eval --out eval/report.json
 
 7. **`bet_slips` is declared in the state and nothing fills it.** `FairlineState` carries a `list[BetSlip]`, `routes.py` initialises it to `[]`, and no node writes or reads it. There is no bet-slip stage and no code that submits anything to a book, which is why the pipeline ends at `validate_agent`. The README used to draw "Bet slips prepared" as a node and describe the gate as guarding it. The type stays because it is on the checkpoint allowlist and costs nothing there, but treat it as a placeholder rather than a feature.
 
-Another 26 are written up in [docs/known-limitations.md](docs/known-limitations.md),
+Another 28 are written up in [docs/known-limitations.md](docs/known-limitations.md),
 mostly per-sport data-source caveats. They are real and they are listed; they just
 are not what you need to decide whether this thing works.
