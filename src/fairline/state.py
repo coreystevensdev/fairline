@@ -144,6 +144,9 @@ class FairlineState(TypedDict):
     user_id: str
     sim_lines: list[SimLine]
     sim_scenarios: dict
+    pick_messages: list[dict]
+    pick_turns: int
+    pick_tool_names: list[str]
 
     # OddsAgent output
     games: list[GameSnapshot]

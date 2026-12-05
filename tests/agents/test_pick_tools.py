@@ -5,8 +5,19 @@ from datetime import timedelta
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from fairline.agents.pick import build_candidates
-from fairline.agents.pick_tools import check_submit, line_history, price_check, simulate
+from fairline.agents.pick import MAX_PICK_TURNS, build_candidates
+from fairline.agents.pick_tools import (
+    LAST_TURN,
+    NARROW,
+    REJECTED,
+    REPROMPT,
+    SECOND_SUBMIT,
+    check_submit,
+    line_history,
+    pick_tools,
+    price_check,
+    simulate,
+)
 from fairline.db.models import Base
 from fairline.state import BookmakerOdds
 from tests.agents.test_pick import (
@@ -252,3 +263,84 @@ def test_simulate_flags_a_caller_line():
     assert "caller-supplied" not in simulate(same, "game-1", "as_reported")[0]
     under = {**SIM_STATE, "sim_lines": [_sim(market="totals", selection="Under 44.5", probability=0.30)]}
     assert simulate(under, "game-1", "as_reported")[0].endswith(" | pricing uses a caller-supplied sim of 70.0% for totals")
+
+
+def _turn(*calls: tuple[str, dict]) -> dict:
+    blocks = [
+        {"type": "tool_use", "id": f"call{n}", "name": name, "input": args}
+        for n, (name, args) in enumerate(calls)
+    ]
+    return {"role": "assistant", "content": blocks}
+
+
+def _after(turn: dict, *results: str, turns: int = 1) -> dict:
+    state = _state(*results)
+    return {**state, "pick_messages": [*state["pick_messages"], turn], "pick_turns": turns}
+
+
+PRICE = ("price_check", {"game_id": "game-1", "market": "totals"})
+HISTORY = ("line_history", {"game_id": "game-1", "market": "totals"})
+SIMULATE = ("simulate", {"game_id": "game-1", "scenario": "as_reported"})
+SUBMIT = ("submit_picks", {"picks": [_submit_pick()]})
+BAD_SUBMIT = ("submit_picks", {"picks": [_submit_pick(game_id="nope")]})
+
+
+async def test_an_accepted_submit_ends_the_loop():
+    out = await pick_tools(_after(_turn(PRICE, SUBMIT), PRICED))
+    assert set(out) == {"candidates", "error"}
+    assert [c.selection for c in out["candidates"]] == ["Over 44.5"] and out["error"] is None
+
+
+async def test_the_results_go_back_in_one_user_message(session_factory):
+    tools = ["price_check", "line_history", "simulate", "submit_picks"]
+    state = {**_after(_turn(PRICE, HISTORY, SIMULATE)), "games": SIM_STATE["games"],
+             "sim_scenarios": SIM_STATE["sim_scenarios"], "pick_tool_names": tools}
+    last = (await pick_tools(state, session_factory))["pick_messages"][-1]
+    assert last["role"] == "user"
+    assert [b["tool_use_id"] for b in last["content"]] == ["call0", "call1", "call2"]
+    assert not any(b["is_error"] for b in last["content"])
+    assert last["content"][1]["content"] == "no line snapshots for totals on game-1"
+    assert last["content"][2]["content"].startswith("Las Vegas Raiders @ Kansas City Chiefs, as_reported: ")
+
+
+async def test_a_rejected_submit_answers_every_call():
+    blocks = (await pick_tools(_after(_turn(PRICE, BAD_SUBMIT, PRICE))))["pick_messages"][-1]["content"]
+    assert [b["tool_use_id"] for b in blocks] == ["call0", "call1", "call2"]
+    assert blocks[1]["is_error"] and blocks[1]["content"].endswith(REJECTED)
+
+
+async def test_a_second_submit_in_a_turn_is_not_run():
+    blocks = (await pick_tools(_after(_turn(BAD_SUBMIT, SUBMIT))))["pick_messages"][-1]["content"]
+    assert blocks[1] == {"type": "tool_result", "tool_use_id": "call1", "content": SECOND_SUBMIT, "is_error": True}
+
+
+async def test_calls_past_eight_in_a_turn_are_not_run():
+    blocks = (await pick_tools(_after(_turn(*[PRICE] * 9))))["pick_messages"][-1]["content"]
+    assert [b["content"] == NARROW for b in blocks] == [False] * 8 + [True]
+
+
+async def test_a_turn_with_no_tool_call_is_reprompted():
+    turn = {"role": "assistant", "content": [{"type": "text", "text": "Looking at the slate."}]}
+    assert (await pick_tools(_after(turn)))["pick_messages"][-1]["content"] == [{"type": "text", "text": REPROMPT}]
+
+
+async def test_the_last_turn_note_follows_the_results():
+    blocks = (await pick_tools(_after(_turn(PRICE), turns=MAX_PICK_TURNS - 1)))["pick_messages"][-1]["content"]
+    assert blocks[0]["type"] == "tool_result" and blocks[-1] == {"type": "text", "text": LAST_TURN}
+
+
+async def test_a_tool_that_was_not_offered_is_refused():
+    turn = _turn(("simulate", {"game_id": "game-1", "scenario": "as_reported"}))
+    block = (await pick_tools(_after(turn)))["pick_messages"][-1]["content"][0]
+    assert block["is_error"]
+    assert block["content"] == "simulate is not available on this run. Tools: price_check, submit_picks."
+
+
+async def test_a_figure_from_a_rejected_submit_is_not_a_source():
+    cites = ("submit_picks", {"picks": [_submit_pick(rationale="edge 3.1%")]})
+    first = _after(_turn(cites))
+    rejected = await pick_tools(first)
+    again = {**first, "pick_messages": rejected["pick_messages"] + [_turn(cites)], "pick_turns": 2}
+    out = await pick_tools(again)
+    assert "candidates" not in out
+    assert "cites 3.1%" in out["pick_messages"][-1]["content"][0]["content"]

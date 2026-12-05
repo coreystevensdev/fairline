@@ -41,6 +41,9 @@ _MIN_EDGE_PCT = 0.02  # only surface picks with at least 2% edge
 
 _MARKETS = ["h2h", "spreads", "totals"]
 
+MAX_PICK_TURNS = 6
+MAX_CALLS_PER_TURN = 8
+
 
 def _closed(properties: dict) -> dict:
     # strict tool use needs every property required and no extras on each object

@@ -5,7 +5,14 @@ from __future__ import annotations
 import math
 
 from fairline.agents.odds import best_sharp_book, book_points
-from fairline.agents.pick import _MIN_EDGE_PCT, _side_sim_probability, build_candidates, price_side
+from fairline.agents.pick import (
+    _MIN_EDGE_PCT,
+    MAX_CALLS_PER_TURN,
+    MAX_PICK_TURNS,
+    _side_sim_probability,
+    build_candidates,
+    price_side,
+)
 from fairline.figures import untraced_figures
 from fairline.sim import SCENARIOS
 from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate
@@ -187,3 +194,54 @@ def simulate(state: FairlineState, game_id: str, scenario: str) -> tuple[str, bo
             flags.append(f" | pricing uses a caller-supplied sim of {caller:.1%} for {market}")
     head = f"{game.away_team} @ {game.home_team}, {scenario}: "
     return head + " | ".join(parts) + "".join(flags), False
+
+
+REJECTED = "Nothing from this submit_picks was accepted; correct it and call submit_picks again."
+REPROMPT = (
+    "Your last turn called no tool. Call submit_picks with your picks; "
+    "an empty list means you are passing on this slate."
+)
+LAST_TURN = "This is your last turn. Call submit_picks now; an empty list passes."
+NARROW = f"Not run: a turn may make at most {MAX_CALLS_PER_TURN} tool calls. Narrow the request and call again."
+SECOND_SUBMIT = "Not run: one submit_picks per turn, and an earlier one in this turn was rejected."
+
+
+async def _run_call(state: FairlineState, session_factory, name: str, args: dict) -> tuple[str, bool]:
+    game_id = args.get("game_id", "")
+    if name == "price_check":
+        return price_check(state, game_id, args.get("market", ""))
+    if name == "line_history":
+        return await line_history(state, session_factory, game_id, args.get("market", ""))
+    return simulate(state, game_id, args.get("scenario", ""))
+
+
+async def pick_tools(state: FairlineState, session_factory=None) -> dict:
+    messages = state["pick_messages"]
+    calls = [b for b in messages[-1]["content"] if b["type"] == "tool_use"]
+    submit = next((c for c in calls if c["name"] == "submit_picks"), None)
+
+    rejection = ""
+    if submit is not None:
+        candidates, errors = check_submit(state, submit["input"]["picks"])
+        if not errors:
+            return {"candidates": candidates, "error": None}
+        rejection = "\n".join([*errors, REJECTED])
+
+    names = state["pick_tool_names"]
+    blocks: list[dict] = []
+    for n, call in enumerate(calls):
+        if call["name"] == "submit_picks":
+            text, is_error = (rejection if call is submit else SECOND_SUBMIT), True
+        elif n >= MAX_CALLS_PER_TURN:
+            text, is_error = NARROW, True
+        elif call["name"] not in names:
+            text, is_error = f"{call['name']} is not available on this run. Tools: {', '.join(names)}.", True
+        else:
+            text, is_error = await _run_call(state, session_factory, call["name"], call["input"])
+        blocks.append({"type": "tool_result", "tool_use_id": call["id"], "content": text, "is_error": is_error})
+
+    if not calls:
+        blocks.append({"type": "text", "text": REPROMPT})
+    if state["pick_turns"] == MAX_PICK_TURNS - 1:
+        blocks.append({"type": "text", "text": LAST_TURN})
+    return {"pick_messages": [*messages, {"role": "user", "content": blocks}]}
