@@ -138,8 +138,18 @@ def test_the_sim_can_pull_a_label_down():
     ]
 
 
-def test_a_side_no_retail_book_prices_has_no_band():
-    assert check_submit(_state(PRICED), [_submit_pick(side="Under", confidence="high")]) == ([], [])
+def test_a_side_no_retail_book_prices_is_rejected():
+    assert check_submit(_state(PRICED), [_submit_pick(side="Under")]) == (
+        [], ["pick 1: no retail book prices this side at 44.5"]
+    )
+
+
+def test_a_side_under_the_floor_is_rejected_for_that_alone():
+    # +105 implies 48.8% against the sharp 50%, a +1.2% edge, and "high" is above its band as well
+    state = {**_state(PRICED), "games": [_totals_game(_over(105, 44.5))]}
+    assert check_submit(state, [_submit_pick(confidence="high")]) == (
+        [], ["pick 1: blended edge +1.2% is below the 2% floor"]
+    )
 
 
 def test_an_untraced_figure_is_named():

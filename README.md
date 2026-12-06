@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![806 tests](https://img.shields.io/badge/tests-806-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![805 tests](https://img.shields.io/badge/tests-805-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
@@ -20,7 +20,7 @@ Retail sports bettors lose because they bet off public lines that already carry 
 
 ## Solution
 
-The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, then run Claude in a bounded tool loop: it chooses which prices, line histories and sim scenarios to look up, and code checks the `submit_picks` call, bouncing it back with the reason when a game, market or side does not exist or when a percentage or signed American price it cites appears in neither the brief nor a tool result. Once a submit is accepted, `build_candidates` prices each pick from the book prices and drops any whose edge at the best retail price is under 2%. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
+The pipeline runs as a LangGraph StateGraph: fetch Pinnacle odds, strip vig to no-vig fair probabilities for each side, then run Claude in a bounded tool loop: it chooses which prices, line histories and sim scenarios to look up, and code checks the `submit_picks` call. It bounces a submit back with the reason when a game, market or side does not exist, when no retail book prices a side or its edge at the best retail price is under 2%, when a confidence is above what the lower of the blended and sharp-only edges allows, or when a percentage or signed American price it cites appears in neither the brief nor a tool result. Once a submit is accepted, `build_candidates` prices each pick from the book prices. An `interrupt()` checkpoint pauses the graph for user approval before `validate_agent` records anything. Approved picks, run status and CLV persist to Postgres. The graph's own checkpoint does not: `build_graph` defaults to `MemorySaver`, so a pending approval is lost on restart (see Known Limitations). CLV is recorded post-settlement for every approved pick, building a backtestable track record.
 
 ---
 
@@ -261,7 +261,7 @@ curl -s -X POST http://localhost:8000/api/runs \
       ]}' | jq
 ```
 
-The blend is sharp-dominant: `blended = 0.75 * sharp + 0.25 * sim` by default (`FAIRLINE_SIM_WEIGHT` overrides). Edge and EV are computed from the blended probability, so a sim that disagrees with the market changes which picks surface. Every side is priced at the sharp book's point, and a side no retail book deals there is dropped rather than priced at another number. A side with no sim line of its own takes the complement of the other side's line in a two-way market, and uses the sharp line alone only when neither side has one. A new away or Under pick now carries a sim probability whenever the sim wrote a line for the other side, so `clv.sim_clv_report` no longer files it under `no_sim`. Rows already recorded keep what they were recorded with.
+The blend is sharp-dominant: `blended = 0.75 * sharp + 0.25 * sim` by default (`FAIRLINE_SIM_WEIGHT` overrides). Edge and EV are computed from the blended probability, so a sim that disagrees with the market changes which picks surface. Every side is priced at the sharp book's point, and `submit_picks` refuses a side no retail book deals there rather than pricing it at another number. A side with no sim line of its own takes the complement of the other side's line in a two-way market, and uses the sharp line alone only when neither side has one. A new away or Under pick now carries a sim probability whenever the sim wrote a line for the other side, so `clv.sim_clv_report` no longer files it under `no_sim`. Rows already recorded keep what they were recorded with.
 
 The weight is not a matter of taste; the sim has to earn it:
 

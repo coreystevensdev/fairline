@@ -55,12 +55,6 @@
 {% for p in picks %}{{ pick_card(p) }}{% endfor %}
 
 <h2>What the prices allowed</h2>
-<div class="stat-strip">
-  <div><div class="label">Selections submitted</div><div class="value">{{ submitted }}</div></div>
-  <div><div class="label">Cleared the edge floor</div><div class="value">{{ candidates|length }}</div></div>
-  <div><div class="label">Dropped on price</div><div class="value">{{ dropped|length }}</div></div>
-</div>
-
 <table>
   <thead>
     <tr>
@@ -84,25 +78,13 @@
   </tbody>
 </table>
 
-{% if dropped %}
-<h2>{{ "The one it refused" if dropped|length == 1 else "The ones it refused" }}</h2>
-{% for d in dropped %}
-<div class="empty refused">
-  <p>
-    The model asked for <strong>{{ d.side }}</strong> and said: &ldquo;{{ d.rationale }}&rdquo;
-  </p>
-  <p>
-    <code>build_candidates</code> dropped it.
-    {% if d.reason == "no_price" %}No retail book quotes a price at the sharp book's point.
-    {% else %}The edge at the best retail price is under the 2% floor.{% endif %}
-    The model's confidence does not enter that decision.
-  </p>
-</div>
-{% endfor %}
-{% elif error %}
+{% if error %}
 <p class="subhead">The recorded run ended without an accepted <code>submit_picks</code>, so nothing was priced: {{ error }}</p>
-{% elif submitted %}
-<p class="subhead">Nothing was dropped. Every submitted pick cleared the 2% edge floor at the best retail price.</p>
+{% elif picks %}
+<p class="subhead">
+  Every row cleared the 2% edge floor at the best retail price. <code>submit_picks</code> refuses a side under it,
+  or one no retail book prices, whatever confidence the model gives it. Any refused submit is in the trail above.
+</p>
 {% else %}
 <p class="subhead">Claude passed on the slate and submitted no picks, so there was nothing to price.</p>
 {% endif %}

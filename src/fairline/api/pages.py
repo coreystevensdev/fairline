@@ -145,8 +145,6 @@ async def demo_page(request: Request):
     from fairline.demo import load_recording, priced_recording, submitted_picks
 
     rec = load_recording()
-    candidates, dropped = priced_recording(rec)
-    picks = submitted_picks(rec)
     return templates.TemplateResponse(
         request,
         "demo.html",
@@ -158,10 +156,8 @@ async def demo_page(request: Request):
             "turns": sum(m["role"] == "assistant" for m in rec["messages"]),
             "cost_usd": rec["cost_usd"],
             "attempt": rec["attempt"],
-            "picks": picks,
-            "candidates": candidates,
-            "dropped": dropped,
-            "submitted": len(picks),
+            "picks": submitted_picks(rec),
+            "candidates": priced_recording(rec),
             "error": rec["error"],
         },
     )
