@@ -210,6 +210,31 @@ def test_the_page_shows_the_trail(client, write_recording):
         assert f"<code>{step['tool']}</code>" in block
 
 
+def test_a_refused_submit_reads_as_prose_not_json(client, monkeypatch):
+    from fairline import demo
+
+    rec = _recording(picks=[BUFFALO])
+    draft = {**BUFFALO, "rationale": "FanDuel's +140 lags \u2014 a 99.9 pp gap.", "risk_flags": ["Bills on short rest"]}
+    rec["messages"][-1:-1] = [
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t0", "name": "submit_picks", "input": {"picks": [draft]}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t0", "content": "pick 1: cites 99.9 pp", "is_error": True}],
+        },
+    ]
+    monkeypatch.setattr(demo, "load_recording", lambda: rec)
+
+    html = client.get("/demo").text
+    assert "<code>submit_picks</code> Buffalo Bills (refused)</summary>" in html
+    assert "pick 1: cites 99.9 pp" in html
+    assert "FanDuel&#39;s +140 lags \u2014 a 99.9 pp gap." in html
+    assert "Flagged: Bills on short rest" in html
+    assert "\\u2014" not in html
+
+
 def test_the_page_labels_a_recorded_run_and_its_attempt(client, write_recording):
     write_recording()
     page = client.get("/demo").text

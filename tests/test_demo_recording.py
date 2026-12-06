@@ -144,7 +144,7 @@ async def test_fanduel_lags_the_sharp_move(session_factory):
 
     assert not is_error
     assert 'fanduel "Buffalo Bills": +140 -> +140' in trail
-    assert 'pinnacle "Buffalo Bills": +125 -> +115' in trail
+    assert 'pinnacle "Buffalo Bills": +125 -> +115 over 2h 0m, moved toward "Buffalo Bills" (shorter price)' in trail
 
 
 async def test_the_attempt_counts_reruns_and_resets_on_new_inputs(session_factory, monkeypatch):
