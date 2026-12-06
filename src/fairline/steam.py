@@ -81,7 +81,7 @@ class SteamEvent(NamedTuple):
     market: str
     outcome: str
     book: str
-    prob_move: float
+    prob_move: float | None  # None when the number moved: two numbers price two different bets
     new_prob: float
     old_price: int
     new_price: int
@@ -97,6 +97,12 @@ def crossed_key_number(old_point: float | None, new_point: float | None) -> bool
         return False
     lo, hi = sorted((abs(old_point), abs(new_point)))
     return any(lo <= k <= hi for k in KEY_NUMBERS)
+
+
+def moved_toward(outcome: str, old_point: float, new_point: float) -> bool:
+    """True when the new number makes `outcome` harder to win, so the market moved toward
+    it: up for the Over, down for the Under and for either side of a spread."""
+    return new_point > old_point if outcome == "Over" else new_point < old_point
 
 
 def _devig_group(rows: list[LineSnapshot]) -> dict[str, float]:
@@ -204,9 +210,11 @@ def detect_steam(
 ) -> list[SteamEvent]:
     """Compare two snapshot cycles of the sharp book and flag decisive moves.
 
-    Fires on a no-vig probability jump of prob_threshold or more, or on a
-    spread crossing a key number toward the favorite. Slow drift is not steam:
-    baselines older than max_elapsed_seconds produce no events.
+    At an unchanged number, fires on a no-vig probability jump of
+    prob_threshold or more. When the number itself moves, fires for the side it
+    moved toward, since probabilities at two numbers price two different bets.
+    Slow drift is not steam: baselines older than max_elapsed_seconds produce
+    no events.
     """
 
     def by_group(rows):
@@ -235,32 +243,38 @@ def detect_steam(
             # never differ from this and no test could reach it.
             if old_row is None:
                 continue
-            prob_move = new_fair[new_row.outcome] - old_fair[new_row.outcome]
-            key_cross = (
-                new_row.sport == "americanfootball_nfl"
-                and new_row.market == "spreads"
-                and crossed_key_number(old_row.point, new_row.point)
-                and new_row.point is not None
-                and old_row.point is not None
-                and new_row.point < old_row.point
-            )
-            if prob_move >= prob_threshold or key_cross:
-                events.append(
-                    SteamEvent(
-                        game_id=new_row.game_id,
-                        market=new_row.market,
-                        outcome=new_row.outcome,
-                        book=new_row.book,
-                        prob_move=prob_move,
-                        new_prob=new_fair[new_row.outcome],
-                        old_price=old_row.price,
-                        new_price=new_row.price,
-                        old_point=old_row.point,
-                        new_point=new_row.point,
-                        crossed_key=key_cross,
-                        elapsed_seconds=elapsed,
-                    )
+            if new_row.point == old_row.point:
+                prob_move = new_fair[new_row.outcome] - old_fair[new_row.outcome]
+                fired = prob_move >= prob_threshold
+            else:
+                prob_move = None
+                fired = (
+                    new_row.point is not None
+                    and old_row.point is not None
+                    and moved_toward(new_row.outcome, old_row.point, new_row.point)
                 )
+            if not fired:
+                continue
+            events.append(
+                SteamEvent(
+                    game_id=new_row.game_id,
+                    market=new_row.market,
+                    outcome=new_row.outcome,
+                    book=new_row.book,
+                    prob_move=prob_move,
+                    new_prob=new_fair[new_row.outcome],
+                    old_price=old_row.price,
+                    new_price=new_row.price,
+                    old_point=old_row.point,
+                    new_point=new_row.point,
+                    crossed_key=(
+                        new_row.sport == "americanfootball_nfl"
+                        and new_row.market == "spreads"
+                        and crossed_key_number(old_row.point, new_row.point)
+                    ),
+                    elapsed_seconds=elapsed,
+                )
+            )
     return events
 
 
@@ -325,9 +339,10 @@ def format_steam_event(e: SteamEvent) -> str:
     if e.old_point is not None:
         key_flag = " KEY" if e.crossed_key else ""
         point_part = f" point {e.old_point:+g} -> {e.new_point:+g}{key_flag}"
+    prob_part = "" if e.prob_move is None else f" prob {e.prob_move:+.3f}"
     return (
         f"STEAM {e.outcome} ({e.market}) {e.old_price:+d} -> {e.new_price:+d}"
-        f"{point_part} prob {e.prob_move:+.3f} in {e.elapsed_seconds / 60:.0f}m via {e.book}"
+        f"{point_part}{prob_part} in {e.elapsed_seconds / 60:.0f}m via {e.book}"
     )
 
 

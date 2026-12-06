@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![796 tests](https://img.shields.io/badge/tests-796-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![799 tests](https://img.shields.io/badge/tests-799-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Finds sports bets that are priced better than the professional market thinks they should be, and makes a human approve every one before it goes anywhere. NFL, NBA, MLB, NHL.
@@ -279,10 +279,10 @@ Steam is a sharp, fast move at Pinnacle: informed money hitting the market. The 
 python -m fairline watch --interval-seconds 120 --window-hours 3
 ```
 
-Each cycle stores Pinnacle and retail prices for games kicking off within the window into `line_snapshots`, compares the newest sharp-book cycle against the recent baseline, and alerts on decisive moves: a no-vig probability jump of 2+ points inside ~10 minutes, or an NFL spread crossing a key number (3 or 7, the most common football margins) toward the favorite. Key numbers are football facts, so other leagues run on the probability threshold alone. Slow drift does not fire; steam is velocity. Alerts print to stdout and, when `FAIRLINE_WEBHOOK_URL` is set, POST as JSON to that URL (Slack- and Discord-compatible payload shape):
+Each cycle stores Pinnacle and retail prices for games kicking off within the window into `line_snapshots`, compares the newest sharp-book cycle against the recent baseline, and alerts on decisive moves inside ~10 minutes. At an unchanged number that means a no-vig probability jump of 2+ points. When the number itself moves, the watcher flags the side it moved toward and compares no probabilities, because two numbers price two different bets: subtracting them would read a routine reset, Kansas City -4.5 at -120 to -5 at -110, as a 2.2-point jump for the underdog. An NFL spread landing on or crossing a key number (3 or 7, the most common football margins) is marked KEY. Key numbers are football facts, so other leagues never get the mark. The rule can be wrong when a book moves the number and relaxes the juice by more than the half point is worth: priced at one fixed number, that market moved the other way. Catching that needs the push model the candidate step below also lacks. Slow drift does not fire; steam is velocity. Alerts print to stdout and, when `FAIRLINE_WEBHOOK_URL` is set, POST as JSON to that URL (Slack- and Discord-compatible payload shape):
 
 ```
-STEAM Kansas City Chiefs (spreads) -110 -> -125 point -2.5 -> -3.0 KEY prob +0.021 in 6m via pinnacle
+STEAM Kansas City Chiefs (spreads) -110 -> -125 point -2.5 -> -3 KEY in 6m via pinnacle
 ```
 
 Use `--once` under cron. Every poll costs one Odds API request per league; the quota math lives in Running a season.

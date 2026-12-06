@@ -16,7 +16,7 @@ from fairline.agents.pick import (
 from fairline.figures import untraced_figures
 from fairline.sim import SCENARIOS
 from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate, american_to_prob
-from fairline.steam import SideHistory, market_history
+from fairline.steam import SideHistory, market_history, moved_toward
 
 CONFIDENCES = ("high", "medium", "low")
 
@@ -193,8 +193,7 @@ async def line_history(
 def _move(s: SideHistory) -> str:
     # a new number decides, since a price at another number prices a different bet
     if s.first_point != s.last_point:
-        harder = s.last_point > s.first_point if s.outcome == "Over" else s.last_point < s.first_point
-        if harder:
+        if moved_toward(s.outcome, s.first_point, s.last_point):
             return f'moved toward "{s.outcome}" (harder to win)'
         return f'moved away from "{s.outcome}" (easier to win)'
     before, after = american_to_prob(s.first_price), american_to_prob(s.last_price)
