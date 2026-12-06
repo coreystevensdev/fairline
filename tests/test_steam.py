@@ -192,6 +192,28 @@ class TestDetectSteam:
         assert e.old_point == -2.5
         assert e.new_point == -3.0
 
+    def test_a_reset_to_a_new_number_flags_the_side_it_moved_toward(self):
+        from fairline.steam import detect_steam, format_steam_event
+
+        # 47.8% at +4.5 and 50.0% at +5 price two different bets, so the Raiders' +2.2 pp is not a move
+        old = _rows(NOW, price_a=-120, price_b=100, point_a=-4.5, point_b=4.5)
+        new = _rows(NOW + timedelta(minutes=6), price_a=-110, price_b=-110, point_a=-5.0, point_b=5.0)
+
+        events = detect_steam(old, new)
+
+        assert [(e.outcome, e.prob_move, e.crossed_key) for e in events] == [("Kansas City Chiefs", None, False)]
+        assert format_steam_event(events[0]) == (
+            "STEAM Kansas City Chiefs (spreads) -120 -> -110 point -4.5 -> -5 in 6m via pinnacle"
+        )
+
+    def test_a_total_moving_up_flags_the_over(self):
+        from fairline.steam import detect_steam
+
+        old = [_snap(o, -110, 47.5, NOW, market="totals") for o in ("Over", "Under")]
+        new = [_snap(o, -110, 48.5, NOW + timedelta(minutes=6), market="totals") for o in ("Over", "Under")]
+
+        assert [e.outcome for e in detect_steam(old, new)] == ["Over"]
+
 
 async def test_scan_recent_steam_compares_latest_against_baseline(session_factory):
     from fairline.steam import scan_recent_steam
@@ -226,7 +248,9 @@ def test_key_numbers_do_not_apply_outside_nfl():
         for r in rows:
             r.sport = "basketball_nba"
 
-    assert detect_steam(old, new) == []
+    events = detect_steam(old, new)
+
+    assert [(e.outcome, e.crossed_key) for e in events] == [("Kansas City Chiefs", False)]
 
 
 def _upcoming_game():
@@ -497,6 +521,15 @@ class TestDetectSteamSkips:
         events = detect_steam(old, new)
 
         assert all(e.outcome != "KC Chiefs" for e in events)
+
+    def test_a_point_missing_from_either_cycle_does_not_fire(self):
+        """A spread row that lost its point is a partial feed. Comparing None
+        with a number would raise and stop the watcher."""
+        later = NOW + timedelta(minutes=6)
+        dropped = detect_steam(_rows(NOW, point_a=-3.0, point_b=3.0), _rows(later, point_a=None, point_b=None))
+        restored = detect_steam(_rows(NOW, point_a=None, point_b=None), _rows(later, point_a=-3.0, point_b=3.0))
+
+        assert dropped == restored == []
 
 
 # The review-queue paths. Approve and reject are reachable from the API and
