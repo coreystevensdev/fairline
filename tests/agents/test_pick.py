@@ -347,8 +347,9 @@ class TestBuildPromptSections:
         assert "game-1" not in prompt
 
     def test_each_game_names_the_markets_it_has_a_sharp_line_for(self):
-        """The demo's first turn spent five calls on markets the games did not have,
-        then hit the 8-call cap before pricing the one totals line that did exist."""
+        """Before the brief listed each game's markets, the demo's first turn spent
+        five calls on markets the games did not have, then hit the 8-call cap
+        before pricing the one totals line that did exist."""
         prompt = _build_prompt([GAME], [_fl(market="h2h"), _fl(market="totals")])
 
         assert "  game_id: game-1\n  Markets with a sharp no-vig line: h2h, totals\n" in prompt
