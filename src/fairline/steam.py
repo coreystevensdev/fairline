@@ -338,8 +338,9 @@ def format_steam_event(e: SteamEvent) -> str:
     point_part = ""
     if e.old_point is not None:
         key_flag = " KEY" if e.crossed_key else ""
-        point_part = f" point {e.old_point:+g} -> {e.new_point:+g}{key_flag}"
-    prob_part = "" if e.prob_move is None else f" prob {e.prob_move:+.3f}"
+        sign = "+" if e.market == "spreads" else ""  # a total has no favorite, so +47.5 reads like a spread
+        point_part = f" point {e.old_point:{sign}g} -> {e.new_point:{sign}g}{key_flag}"
+    prob_part = "" if e.prob_move is None else f" prob {e.prob_move * 100:+.1f} pp"
     return (
         f"STEAM {e.outcome} ({e.market}) {e.old_price:+d} -> {e.new_price:+d}"
         f"{point_part}{prob_part} in {e.elapsed_seconds / 60:.0f}m via {e.book}"

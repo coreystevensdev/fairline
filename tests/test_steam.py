@@ -214,6 +214,24 @@ class TestDetectSteam:
 
         assert [e.outcome for e in detect_steam(old, new)] == ["Over"]
 
+    def test_the_line_signs_spreads_only_and_prints_probability_moves_in_points(self):
+        from fairline.steam import SteamEvent, format_steam_event
+
+        total = SteamEvent(
+            game_id="g1", market="totals", outcome="Over", book="pinnacle", prob_move=None, new_prob=0.5,
+            old_price=-110, new_price=-110, old_point=47.5, new_point=48.5, crossed_key=False, elapsed_seconds=360,
+        )
+        spread = total._replace(market="spreads", outcome="Las Vegas Raiders", old_point=4.5, new_point=5.0)
+        h2h = total._replace(
+            market="h2h", outcome="Kansas City Chiefs", prob_move=0.033, new_price=-125, old_point=None, new_point=None
+        )
+
+        assert format_steam_event(total) == "STEAM Over (totals) -110 -> -110 point 47.5 -> 48.5 in 6m via pinnacle"
+        assert format_steam_event(spread) == (
+            "STEAM Las Vegas Raiders (spreads) -110 -> -110 point +4.5 -> +5 in 6m via pinnacle"
+        )
+        assert format_steam_event(h2h) == "STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +3.3 pp in 6m via pinnacle"
+
 
 async def test_scan_recent_steam_compares_latest_against_baseline(session_factory):
     from fairline.steam import scan_recent_steam

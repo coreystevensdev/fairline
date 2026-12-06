@@ -9,6 +9,7 @@ from fairline.agents.pick import (
     _MIN_EDGE_PCT,
     MAX_CALLS_PER_TURN,
     MAX_PICK_TURNS,
+    SidePrice,
     _side_sim_probability,
     build_candidates,
     price_side,
@@ -16,9 +17,16 @@ from fairline.agents.pick import (
 from fairline.figures import untraced_figures
 from fairline.sim import SCENARIOS
 from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate, american_to_prob
-from fairline.steam import SideHistory, market_history, moved_toward
+from fairline.steam import SideHistory, _confidence, market_history, moved_toward
 
 CONFIDENCES = ("high", "medium", "low")
+
+
+def _band(side: SidePrice) -> str | None:
+    if side.edge is None:
+        return None
+    # the sim can pull a label down, never up
+    return _confidence(min(side.edge, side.sharp_prob - side.implied_prob))
 
 
 def _figure_sources(messages: list[dict]) -> list[str]:
@@ -57,7 +65,7 @@ def pick_trail(messages: list[dict]) -> list[dict]:
 
 
 def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCandidate], list[str]]:
-    games = {g.game_id for g in state["games"]}
+    games = {g.game_id: g for g in state["games"]}
     lines = {(fl.game_id, fl.market): fl for fl in state["fair_lines"]}
     sources = _figure_sources(state["pick_messages"])
 
@@ -76,8 +84,8 @@ def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCand
             errors.append(f"pick {i}: no {market} line for {game_id}")
             continue
         if side not in line.outcomes:
-            outcomes = ", ".join(f'"{o}"' for o in line.outcomes)
-            errors.append(f'pick {i}: side "{side}" is not an outcome of {game_id} {market}. Outcomes: {outcomes}')
+            sides = ", ".join(f'"{o}"' for o in line.outcomes)
+            errors.append(f'pick {i}: {game_id} {market} has no side "{side}". Sides: {sides}')
             continue
 
         earlier = first_seen.setdefault((game_id, market, side), i)
@@ -86,6 +94,10 @@ def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCand
         confidence = pick.get("confidence", "")
         if confidence not in CONFIDENCES:
             errors.append(f'pick {i}: confidence "{confidence}" is not one of {", ".join(CONFIDENCES)}')
+        else:
+            band = _band(price_side(games[game_id], line, line.outcomes.index(side), state.get("sim_lines", [])))
+            if band and CONFIDENCES.index(confidence) < CONFIDENCES.index(band):
+                errors.append(f'pick {i}: confidence "{confidence}" is above "{band}", the highest price_check allows for this side')
         cited = " | ".join([pick.get("rationale", ""), *pick.get("risk_flags", [])])
         if untraced := untraced_figures(cited, sources):
             errors.append(f"pick {i}: cites {', '.join(untraced)}, not found in the brief or any tool result")
@@ -111,7 +123,7 @@ def _find_line(state: FairlineState, game_id: str, market: str) -> tuple[FairLin
     line = next((fl for fl in lines if fl.market == market), None)
     if line is None:
         names = ", ".join(fl.market for fl in lines) or "none"
-        return None, f"no {market} line for {game_id}. Markets with a fair line: {names}"
+        return None, f"no {market} line for {game_id}. Markets with a sharp no-vig line: {names}"
     return line, ""
 
 
@@ -144,7 +156,8 @@ def price_check(state: FairlineState, game_id: str, market: str) -> tuple[str, b
             floor = "clears" if side.clears_floor else "below"
             text += (
                 f" | best retail {side.book} {side.price:+d}, implied {side.implied_prob:.1%}"
-                f" | edge {side.edge:+.1%}, EV {side.ev:+.1%} | {floor} the {_MIN_EDGE_PCT:.0%} floor"
+                f" | blended edge {side.edge:+.1%}, EV {side.ev:+.1%} | {floor} the {_MIN_EDGE_PCT:.0%} floor"
+                f" | sharp-only edge {side.sharp_prob - side.implied_prob:+.1%} | confidence at most {_band(side)}"
             )
         out.append(text)
     return "\n".join(out), False
@@ -213,6 +226,13 @@ def _sim_label(game: GameSnapshot, market: str) -> str:
     return f"over {points['Over']:g}"
 
 
+_FAVORS = {
+    "without_injuries": "the reported injuries favor",
+    "without_rest": "the reported rest favors",
+    "without_weather": "the reported weather favors",
+}
+
+
 def simulate(state: FairlineState, game_id: str, scenario: str) -> tuple[str, bool]:
     game, error = _find_game(state, game_id)
     if game is None:
@@ -230,8 +250,12 @@ def simulate(state: FairlineState, game_id: str, scenario: str) -> tuple[str, bo
     for n, market in enumerate(markets):
         # round before the sign so a rounding-error negative never prints as -0.0
         change = round((probs[market] - base[market]) * 100, 1) + 0.0
-        vs = " vs as_reported" if n == 0 else ""
-        parts.append(f"{_sim_label(game, market)} {probs[market]:.1%} ({change:+.1f} pp{vs})")
+        note = " vs as_reported" if n == 0 else ""
+        if change:
+            # an input that helped the home side or the Over lowers its number when removed
+            home, away = ("the Over", "the Under") if market == "totals" else (game.home_team, game.away_team)
+            note += f"; {_FAVORS[scenario]} {home if change < 0 else away} by {abs(change):.1f} pp"
+        parts.append(f"{_sim_label(game, market)} {probs[market]:.1%} ({change:+.1f} pp{note})")
 
         sides = ["Over", "Under"] if market == "totals" else [game.home_team, game.away_team]
         caller = _side_sim_probability(state["sim_lines"], game, market, sides, 0)
