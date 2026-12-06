@@ -81,8 +81,9 @@ PRICE_CHECK_TOOL = {
     "description": (
         "Price every side of one market at the sharp book's point: the sharp no-vig, sim and "
         "blended probabilities, the best retail price at that point with its implied "
-        f"probability, the edge and EV, and whether the side clears the {_MIN_EDGE_PCT:.0%} "
-        "edge floor."
+        "probability, the blended edge and EV, whether that edge clears the "
+        f"{_MIN_EDGE_PCT:.0%} floor, the sharp-only edge, and the highest confidence the "
+        "lower of the two edges allows."
     ),
     "strict": True,
     "input_schema": _closed(_GAME_AND_MARKET),
@@ -102,7 +103,8 @@ SIMULATE_TOOL = {
     "name": "simulate",
     "description": (
         "The sim's home win, home cover and over probabilities for one game with one input "
-        "removed (injuries, rest or weather), each with its change from as_reported."
+        "removed (injuries, rest or weather), each with its change from as_reported and, when "
+        "that change is not zero, the side the reported input favors."
     ),
     "strict": True,
     "input_schema": _closed(
@@ -114,7 +116,8 @@ SUBMIT_PICKS_TOOL = {
     "name": "submit_picks",
     "description": (
         "Submit your picks and end the analysis. Name each side exactly as price_check prints "
-        "it. An empty picks list passes on the slate."
+        "it, with a confidence no higher than price_check allows for it. An empty picks list "
+        "passes on the slate."
     ),
     "strict": True,
     "input_schema": _closed(
@@ -348,15 +351,19 @@ def _build_prompt(
         sections.append(
             f"GAME: {game.away_team} @ {game.home_team} -- {game.commence_time.strftime('%a %b %d %I:%M %p UTC')}\n"
             f"  game_id: {game.game_id}\n"
-            f"  Fair probabilities (no-vig):\n{fl_text}{trend_text}{stats_text}{wx_text}{inj_text}{steam_text}"
+            f"  Sharp no-vig probabilities:\n{fl_text}{trend_text}{stats_text}{wx_text}{inj_text}{steam_text}"
         )
 
     return (
-        "You are a sharp sports betting analyst. Review the following games and their no-vig fair probabilities "
-        "derived from the sharp-line reference. Identify the highest-edge betting opportunities.\n\n"
+        "You are a sports betting analyst. Review the following games and their sharp no-vig probabilities, "
+        "the sharp book's prices with the vig removed. Identify the highest-edge betting opportunities.\n\n"
         "For each recommended pick:\n"
         "- Market types: h2h (moneyline), spreads (against the spread), totals (over/under)\n"
-        "- Confidence HIGH requires clear market inefficiency (edge >5%). MEDIUM for 3-5%. LOW for 2-3%.\n"
+        "- Confidence follows the lower of the blended edge and the sharp-only edge, so the sim can lower "
+        "confidence but never raise it: high above 5%, medium 3-5%, low below 3%. price_check prints the "
+        "highest confidence each side allows, and submit_picks rejects a pick whose confidence is above it.\n"
+        f"- A side whose blended edge is below the {_MIN_EDGE_PCT:.0%} floor, or that no retail book prices, "
+        "is dropped after you submit, whatever its confidence.\n"
         "- Risk flags: injury uncertainty, weather, divisional game variance, scheduling spots.\n"
         "- Rationale must explain WHY this line has edge, not just describe the matchup.\n"
         "- Only recommend picks where there is genuine reason to believe the market is mispriced.\n\n"

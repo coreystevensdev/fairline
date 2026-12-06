@@ -84,9 +84,9 @@ class TestFormatTeamStats:
 
 class TestFormatSteam:
     def test_formats_events_for_a_game(self):
-        signal = {"game-1": ["STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +0.033 in 6m via pinnacle"]}
+        signal = {"game-1": ["STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +3.3 pp in 6m via pinnacle"]}
         text = _format_steam(signal, "game-1")
-        assert text == "\n  Steam moves: STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +0.033 in 6m via pinnacle"
+        assert text == "\n  Steam moves: STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +3.3 pp in 6m via pinnacle"
 
     def test_empty_for_unknown_game(self):
         assert _format_steam({}, "game-1") == ""
@@ -104,7 +104,7 @@ def test_build_prompt_includes_stats_and_steam_sections():
     prompt = _build_prompt(
         [game], [fair_line],
         team_stats={"Kansas City Chiefs": {"points": 420}},
-        steam_signal={"game-1": ["STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +0.033 in 6m via pinnacle"]},
+        steam_signal={"game-1": ["STEAM Kansas City Chiefs (h2h) -110 -> -125 prob +3.3 pp in 6m via pinnacle"]},
     )
     assert "points=420" in prompt
     assert "Steam moves: STEAM" in prompt
