@@ -15,8 +15,8 @@ from fairline.agents.pick import (
 )
 from fairline.figures import untraced_figures
 from fairline.sim import SCENARIOS
-from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate
-from fairline.steam import market_history
+from fairline.state import FairLine, FairlineState, GameSnapshot, PickCandidate, american_to_prob
+from fairline.steam import SideHistory, market_history
 
 CONFIDENCES = ("high", "medium", "low")
 
@@ -169,16 +169,40 @@ async def line_history(
         first = f"{_point_text(market, s.first_point)} {s.first_price:+d}".strip()
         last = f"{_point_text(market, s.last_point)} {s.last_price:+d}".strip()
         hours, minutes = divmod(int((s.last_at - s.first_at).total_seconds()) // 60, 60)
+        at = f" at {_point_text(market, s.last_point)}" if s.last_point is not None else ""
+        count = f"{s.snapshots} snapshot{'' if s.snapshots == 1 else 's'}"
         out.append(
-            f'{s.book} "{s.outcome}": {first} -> {last}, low {s.low_price:+d}, '
-            f"high {s.high_price:+d}, {s.snapshots} snapshots over {hours}h {minutes}m"
+            f'{s.book} "{s.outcome}": {first} -> {last} over {hours}h {minutes}m, {_move(s)}; '
+            f"{count}{at}, low {s.low_price:+d}, high {s.high_price:+d}"
         )
-    shared = sorted(history.sharp_open.keys() & history.sharp_now.keys())
-    moves = ", ".join(
-        f'"{o}" {history.sharp_open[o]:.1%} -> {history.sharp_now[o]:.1%}' for o in shared
-    )
-    out.append(f"sharp {fl.source_book} no-vig: {moves or 'not available'}")
+
+    sharp_sides = {s.outcome: s for s in history.sides if s.book == fl.source_book}
+    moves = []
+    for o in sorted(history.sharp_open.keys() & history.sharp_now.keys()):
+        opened, now = f"{history.sharp_open[o]:.1%}", f"{history.sharp_now[o]:.1%}"
+        s = sharp_sides[o]
+        if s.first_point != s.last_point:
+            # two numbers price two different bets, so the probabilities say which number they're at
+            opened += f" at {_point_text(market, s.first_point)}"
+            now += f" at {_point_text(market, s.last_point)}"
+        moves.append(f'"{o}" {opened} -> {now}')
+    out.append(f"sharp {fl.source_book} no-vig: {', '.join(moves) or 'not available'}")
     return "\n".join(out), False
+
+
+def _move(s: SideHistory) -> str:
+    # a new number decides, since a price at another number prices a different bet
+    if s.first_point != s.last_point:
+        harder = s.last_point > s.first_point if s.outcome == "Over" else s.last_point < s.first_point
+        if harder:
+            return f'moved toward "{s.outcome}" (harder to win)'
+        return f'moved away from "{s.outcome}" (easier to win)'
+    before, after = american_to_prob(s.first_price), american_to_prob(s.last_price)
+    if after == before:
+        return "no net move"
+    if after > before:
+        return f'moved toward "{s.outcome}" (shorter price)'
+    return f'moved away from "{s.outcome}" (longer price)'
 
 
 def _sim_label(game: GameSnapshot, market: str) -> str:

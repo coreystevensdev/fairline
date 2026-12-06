@@ -227,13 +227,44 @@ async def test_line_history_lists_each_book_and_side(session_factory):
             _snap("Las Vegas Raiders", 115, None, NOW, market="h2h"),
             _snap("Las Vegas Raiders", 140, None, earlier, book="fanduel", market="h2h"),
             _snap("Las Vegas Raiders", 140, None, NOW, book="fanduel", market="h2h"),
+            _snap("Las Vegas Raiders", 100, None, earlier, book="draftkings", market="h2h"),
+            _snap("Las Vegas Raiders", -100, None, NOW, book="draftkings", market="h2h"),
         ])
         await session.commit()
     text, is_error = await line_history(H2H, session_factory, "game-1", "h2h")
+    assert 'draftkings "Las Vegas Raiders": +100 -> -100 over 2h 0m, no net move' in text  # both even money
     assert not is_error
-    assert 'pinnacle "Las Vegas Raiders": +125 -> +115, low +115, high +125, 2 snapshots over 2h 0m' in text
-    assert 'fanduel "Las Vegas Raiders": +140 -> +140, low +140, high +140, 2 snapshots over 2h 0m' in text
-    assert 'sharp pinnacle no-vig: "Kansas City Chiefs"' in text
+    assert ('pinnacle "Las Vegas Raiders": +125 -> +115 over 2h 0m, moved toward "Las Vegas Raiders" '
+            "(shorter price); 2 snapshots, low +115, high +125") in text
+    assert ('pinnacle "Kansas City Chiefs": -140 -> -130 over 2h 0m, moved away from "Kansas City Chiefs" '
+            "(longer price)") in text
+    assert 'fanduel "Las Vegas Raiders": +140 -> +140 over 2h 0m, no net move; 2 snapshots, low +140, high +140' in text
+    assert 'sharp pinnacle no-vig: "Kansas City Chiefs" 56.8% -> 54.9%, "Las Vegas Raiders" 43.2% -> 45.1%' in text
+
+
+async def test_line_history_reads_a_new_number_as_the_move(session_factory):
+    earlier = NOW - timedelta(hours=2)
+    async with session_factory() as session:
+        session.add_all([
+            _snap("Over", -110, 44.5, earlier, market="totals"),
+            _snap("Under", -110, 44.5, earlier, market="totals"),
+            _snap("Over", -105, 45.5, NOW, market="totals"),
+            _snap("Under", -115, 45.5, NOW, market="totals"),
+            _snap("Over", -110, 45.5, earlier, book="draftkings", market="totals"),
+            _snap("Under", -110, 45.5, earlier, book="draftkings", market="totals"),
+            _snap("Over", -110, 44.5, NOW, book="draftkings", market="totals"),
+            _snap("Under", -110, 44.5, NOW, book="draftkings", market="totals"),
+        ])
+        await session.commit()
+    text, _ = await line_history(_state(), session_factory, "game-1", "totals")
+    assert 'draftkings "Over": 45.5 -110 -> 44.5 -110 over 2h 0m, moved away from "Over" (easier to win)' in text
+    assert 'draftkings "Under": 45.5 -110 -> 44.5 -110 over 2h 0m, moved toward "Under" (harder to win)' in text
+    assert ('pinnacle "Over": 44.5 -110 -> 45.5 -105 over 2h 0m, moved toward "Over" (harder to win); '
+            "1 snapshot at 45.5, low -105, high -105") in text
+    assert 'pinnacle "Under": 44.5 -110 -> 45.5 -115 over 2h 0m, moved away from "Under" (easier to win)' in text
+    # the Over's no-vig falls while the line moved toward it, because the two numbers price different bets
+    assert ('sharp pinnacle no-vig: "Over" 50.0% at 44.5 -> 48.9% at 45.5, '
+            '"Under" 50.0% at 44.5 -> 51.1% at 45.5') in text
 
 
 async def test_line_history_says_what_it_does_not_have(session_factory):

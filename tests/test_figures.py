@@ -44,10 +44,22 @@ def test_a_figure_cited_twice_is_named_once():
 
 def test_a_typographic_minus_reads_as_a_minus():
     assert untraced_figures("Bills at \u2212140", ["fanduel +140"]) == ["-140"]
-    for sign in ("\u2212", "\u2012", "\u2013", "\ufe63", "\uff0d"):
+    for sign in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2212", "\ufe63", "\uff0d"):
         assert untraced_figures(f"Bills at {sign}140", ["fanduel -140"]) == []
         assert untraced_figures("Bills at -140", [f"fanduel {sign}140"]) == []
 
 
+def test_a_typographic_plus_reads_as_a_plus():
+    assert untraced_figures("Bills at \uff0b145", ["fanduel +140"]) == ["+145"]
+    for sign in ("\ufe62", "\uff0b"):
+        assert untraced_figures(f"Bills at {sign}140", ["fanduel +140"]) == []
+        assert untraced_figures("Bills at +140", [f"fanduel {sign}140"]) == []
+
+
 def test_a_percentage_does_not_trace_across_two_sources():
     assert untraced_figures("5%", ["edge 5", "% of the field"]) == ["5%"]
+
+
+def test_a_line_break_ends_a_source_percentage_but_not_a_cited_one():
+    assert untraced_figures("5%", ["edge 5\n% of the field"]) == ["5%"]
+    assert untraced_figures("edge 5\n%", []) == ["5\n%"]

@@ -81,6 +81,10 @@ async def test_the_first_turn_sends_the_brief_and_fixes_the_tool_list(monkeypatc
     assert out["pick_turns"] == 1 and len(out["pick_messages"]) == 2 and out["error"] is None
 
 
+def test_the_brief_says_no_betting_split_data_exists():
+    assert "No betting-split data exists here" in _brief(SLATE)
+
+
 async def test_a_later_turn_replays_the_transcript_and_the_stored_tools(monkeypatch):
     model = ScriptedModel(message(tool_use("submit_picks", {"picks": []})))
     monkeypatch.setattr(pick, "_call_model", model)
