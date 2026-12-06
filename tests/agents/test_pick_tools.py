@@ -12,6 +12,7 @@ from fairline.agents.pick_tools import (
     REJECTED,
     REPROMPT,
     SECOND_SUBMIT,
+    _FAVORS,
     check_submit,
     line_history,
     pick_tools,
@@ -21,6 +22,7 @@ from fairline.agents.pick_tools import (
     simulate,
 )
 from fairline.db.models import Base
+from fairline.sim import SCENARIOS
 from fairline.state import BookmakerOdds
 from tests.agents.test_pick import (
     PINNACLE_SPREADS,
@@ -36,7 +38,7 @@ from tests.test_steam import NOW, _snap
 
 PRICED = (
     'side "Over" at 44.5: sharp 50.0%, sim none, blended 50.0% | best retail draftkings +110, '
-    "implied 47.6% | edge +2.4%, EV +5.0% | clears the 2% floor"
+    "implied 47.6% | blended edge +2.4%, EV +5.0% | clears the 2% floor | sharp-only edge +2.4% | confidence at most low"
 )
 
 
@@ -114,6 +116,32 @@ def test_an_unknown_confidence_is_rejected():
     ]
 
 
+def _band_state(sim: float) -> dict:
+    # Over +120 against the sharp 50% is a 4.5% sharp-only edge, medium
+    return {**_state(PRICED), "games": [_totals_game(_over(120, 44.5))],
+            "sim_lines": [_sim(market="totals", selection="Over 44.5", probability=sim)]}
+
+
+def test_the_sim_cannot_lift_a_label_past_the_sharp_only_band():
+    # a 0.70 sim blends to a 9.5% edge, high without the cap
+    state = _band_state(0.70)
+    assert check_submit(state, [_submit_pick(confidence="high")])[1] == [
+        'pick 1: confidence "high" is above "medium", the highest price_check allows for this side'
+    ]
+    assert check_submit(state, [_submit_pick(confidence="medium")])[1] == []
+
+
+def test_the_sim_can_pull_a_label_down():
+    # a 0.42 sim blends to a 2.5% edge, which still clears the floor
+    assert check_submit(_band_state(0.42), [_submit_pick(confidence="medium")])[1] == [
+        'pick 1: confidence "medium" is above "low", the highest price_check allows for this side'
+    ]
+
+
+def test_a_side_no_retail_book_prices_has_no_band():
+    assert check_submit(_state(PRICED), [_submit_pick(side="Under", confidence="high")]) == ([], [])
+
+
 def test_an_untraced_figure_is_named():
     pick = _submit_pick(rationale="edge 3.1%", risk_flags=["line at -140"])
     assert check_submit(_state(PRICED), [pick])[1] == [
@@ -145,12 +173,13 @@ def test_an_empty_submit_is_accepted():
 TOTALS_TEXT = (
     "Las Vegas Raiders @ Kansas City Chiefs, totals, sharp book pinnacle\n"
     'side "Over" at 44.5: sharp 50.0%, sim none, blended 50.0% | best retail draftkings -110, '
-    "implied 52.4% | edge -2.4%, EV -4.5% | below the 2% floor\n"
+    "implied 52.4% | blended edge -2.4%, EV -4.5% | below the 2% floor | sharp-only edge -2.4% | confidence at most low\n"
     'side "Under" at 44.5: sharp 50.0%, sim none, blended 50.0% | no retail book prices this side at 44.5'
 )
 WITHOUT_INJURIES_TEXT = (
-    "Las Vegas Raiders @ Kansas City Chiefs, without_injuries: home win 70.0% (+8.0 pp vs as_reported) "
-    "| home cover at -3.5 60.0% (+5.0 pp) | over 44.5 48.0% (+0.0 pp)"
+    "Las Vegas Raiders @ Kansas City Chiefs, without_injuries: home win 70.0% (+8.0 pp vs as_reported; "
+    "the reported injuries favor Las Vegas Raiders by 8.0 pp) | home cover at -3.5 60.0% (+5.0 pp; "
+    "the reported injuries favor Las Vegas Raiders by 5.0 pp) | over 44.5 48.0% (+0.0 pp)"
 )
 
 
@@ -176,6 +205,8 @@ SIM_STATE = {
     "sim_scenarios": {"game-1": {
         "as_reported": {"h2h": 0.62, "spreads": 0.55, "totals": 0.48},
         "without_injuries": {"h2h": 0.70, "spreads": 0.60, "totals": 0.48},
+        "without_rest": {"h2h": 0.60, "spreads": 0.55, "totals": 0.45},
+        "without_weather": {"h2h": 0.62, "spreads": 0.55, "totals": 0.60},
     }},
 }
 H2H = {**_state(), "games": [_h2h_game(150)], "fair_lines": [_fl("h2h")]}
@@ -203,6 +234,13 @@ def test_price_check_agrees_with_build_candidates():
     text, _ = price_check(state, "game-1", "totals")
     assert f"edge {cand.edge_pct:+.1%}, EV {cand.ev_pct:+.1%}" in text
     assert f"{cand.best_book} {cand.best_price:+d}" in text and "clears the 2% floor" in text
+
+
+def test_price_check_prints_the_band_with_the_sharp_only_edge():
+    over = price_check(_band_state(0.70), "game-1", "totals")[0].splitlines()[1]
+    assert over.endswith(
+        "| blended edge +9.5%, EV +21.0% | clears the 2% floor | sharp-only edge +4.5% | confidence at most medium"
+    )
 
 
 def test_a_moneyline_side_prints_no_point():
@@ -295,6 +333,21 @@ async def test_line_history_checks_the_game_and_market(session_factory):
 
 def test_simulate_reports_the_change_from_as_reported():
     assert simulate(SIM_STATE, "game-1", "without_injuries") == (WITHOUT_INJURIES_TEXT, False)
+
+
+def test_simulate_names_the_side_each_reported_input_favors():
+    assert [simulate(SIM_STATE, "game-1", s)[0] for s in ("without_rest", "without_weather")] == [
+        "Las Vegas Raiders @ Kansas City Chiefs, without_rest: home win 60.0% (-2.0 pp vs as_reported; "
+        "the reported rest favors Kansas City Chiefs by 2.0 pp) | home cover at -3.5 55.0% (+0.0 pp) "
+        "| over 44.5 45.0% (-3.0 pp; the reported rest favors the Over by 3.0 pp)",
+        "Las Vegas Raiders @ Kansas City Chiefs, without_weather: home win 62.0% (+0.0 pp vs as_reported) "
+        "| home cover at -3.5 55.0% (+0.0 pp) | over 44.5 60.0% (+12.0 pp; the reported weather favors the Under by 12.0 pp)",
+    ]
+
+
+def test_every_scenario_but_as_reported_has_wording():
+    # a scenario added to SCENARIOS without wording would raise out of the pick loop, not come back as a tool error
+    assert set(_FAVORS) == set(SCENARIOS) - {"as_reported"}
 
 
 def test_simulate_checks_the_game_and_scenario():
