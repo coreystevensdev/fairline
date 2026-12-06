@@ -116,8 +116,9 @@ SUBMIT_PICKS_TOOL = {
     "name": "submit_picks",
     "description": (
         "Submit your picks and end the analysis. Name each side exactly as price_check prints "
-        "it, with a confidence no higher than price_check allows for it. An empty picks list "
-        "passes on the slate."
+        "it, with a confidence no higher than price_check allows for it. A side whose blended "
+        f"edge is below the {_MIN_EDGE_PCT:.0%} floor, or that no retail book prices, is "
+        "rejected. An empty picks list passes on the slate."
     ),
     "strict": True,
     "input_schema": _closed(
@@ -351,6 +352,7 @@ def _build_prompt(
         sections.append(
             f"GAME: {game.away_team} @ {game.home_team} -- {game.commence_time.strftime('%a %b %d %I:%M %p UTC')}\n"
             f"  game_id: {game.game_id}\n"
+            f"  Markets with a sharp no-vig line: {', '.join(fl.market for fl in fl_list)}\n"
             f"  Sharp no-vig probabilities:\n{fl_text}{trend_text}{stats_text}{wx_text}{inj_text}{steam_text}"
         )
 
@@ -362,8 +364,8 @@ def _build_prompt(
         "- Confidence follows the lower of the blended edge and the sharp-only edge, so the sim can lower "
         "confidence but never raise it: high above 5%, medium 3-5%, low below 3%. price_check prints the "
         "highest confidence each side allows, and submit_picks rejects a pick whose confidence is above it.\n"
-        f"- A side whose blended edge is below the {_MIN_EDGE_PCT:.0%} floor, or that no retail book prices, "
-        "is dropped after you submit, whatever its confidence.\n"
+        f"- submit_picks rejects a side whose blended edge is below the {_MIN_EDGE_PCT:.0%} floor, or that "
+        "no retail book prices, whatever its confidence.\n"
         "- Risk flags: injury uncertainty, weather, divisional game variance, scheduling spots.\n"
         "- Rationale must explain WHY this line has edge, not just describe the matchup.\n"
         "- Only recommend picks where there is genuine reason to believe the market is mispriced.\n\n"
@@ -415,7 +417,9 @@ def build_candidates(
     Every number here is computed from the book prices instead: the no-vig
     sharp probability, the simulation blend, the implied probability of the
     retail price, and the edge and EV that follow, including the minimum-edge
-    filter that drops a selection the prices do not support.
+    filter that drops a selection the prices do not support. check_submit
+    refuses those first, so the filter only fires for a demo recording the
+    gate never saw.
 
     Separate from pick_agent so the demo route can price a recorded selection
     through this exact path rather than restating figures it did not compute.
