@@ -22,10 +22,8 @@ from fairline.steam import SideHistory, _confidence, market_history, moved_towar
 CONFIDENCES = ("high", "medium", "low")
 
 
-def _band(side: SidePrice) -> str | None:
-    if side.edge is None:
-        return None
-    # the sim can pull a label down, never up
+def _band(side: SidePrice) -> str:
+    # takes a priced side only; the sim can pull a label down, never up
     return _confidence(min(side.edge, side.sharp_prob - side.implied_prob))
 
 
@@ -87,17 +85,25 @@ def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCand
             sides = ", ".join(f'"{o}"' for o in line.outcomes)
             errors.append(f'pick {i}: {game_id} {market} has no side "{side}". Sides: {sides}')
             continue
+        priced = price_side(games[game_id], line, line.outcomes.index(side), state.get("sim_lines", []))
+        # one reason per side that cannot be submitted, since its confidence and figures stop mattering
+        if priced.price is None:
+            at = f" at {_point_text(market, priced.point)}" if priced.point is not None else ""
+            errors.append(f"pick {i}: no retail book prices this side{at}")
+            continue
+        if not priced.clears_floor:
+            errors.append(f"pick {i}: blended edge {priced.edge:+.1%} is below the {_MIN_EDGE_PCT:.0%} floor")
+            continue
 
         earlier = first_seen.setdefault((game_id, market, side), i)
         if earlier != i:
             errors.append(f"pick {i}: duplicate of pick {earlier}")
         confidence = pick.get("confidence", "")
+        band = _band(priced)
         if confidence not in CONFIDENCES:
             errors.append(f'pick {i}: confidence "{confidence}" is not one of {", ".join(CONFIDENCES)}')
-        else:
-            band = _band(price_side(games[game_id], line, line.outcomes.index(side), state.get("sim_lines", [])))
-            if band and CONFIDENCES.index(confidence) < CONFIDENCES.index(band):
-                errors.append(f'pick {i}: confidence "{confidence}" is above "{band}", the highest price_check allows for this side')
+        elif CONFIDENCES.index(confidence) < CONFIDENCES.index(band):
+            errors.append(f'pick {i}: confidence "{confidence}" is above "{band}", the highest price_check allows for this side')
         cited = " | ".join([pick.get("rationale", ""), *pick.get("risk_flags", [])])
         if untraced := untraced_figures(cited, sources):
             errors.append(f"pick {i}: cites {', '.join(untraced)}, not found in the brief or any tool result")

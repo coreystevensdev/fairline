@@ -118,30 +118,14 @@ def write_recording(tmp_path, monkeypatch):
     return write
 
 
-def test_the_edge_floor_drops_a_selection_the_model_asked_for(client, write_recording):
-    from fairline.demo import load_recording, priced_recording, submitted_picks
+def test_a_side_under_the_floor_never_becomes_a_row(write_recording):
+    """submit_picks refuses Seattle, but this recording never met the gate, and the
+    table still cannot show it because build_candidates applies the floor again."""
+    from fairline.demo import load_recording, priced_recording
 
     write_recording()
-    rec = load_recording()
-    kept, dropped = priced_recording(rec)
-    assert len(submitted_picks(rec)) == 3
-    assert len(kept) == 2
-    assert len(dropped) == 1
-    # Not merely thin: the best retail price implies more than the no-vig line.
-    assert dropped[0]["side"] == "Seattle Seahawks"
-    assert dropped[0]["reason"] == "under_floor"
-
-
-def test_a_pick_no_retail_book_prices_at_the_sharp_point_says_so(write_recording):
-    from fairline.demo import demo_games, load_recording, priced_recording
-
-    write_recording(picks=[DALLAS])
-    games = demo_games()
-    dal = next(g for g in games if g.game_id == "demo-nfl-dal-phi")
-    dal.bookmakers = [b for b in dal.bookmakers if b.key == "pinnacle"]
-    kept, dropped = priced_recording(load_recording(), games)
-    assert kept == []
-    assert [d["reason"] for d in dropped] == ["no_price"]
+    kept = priced_recording(load_recording())
+    assert sorted(c.selection for c in kept) == ["Buffalo Bills", "Dallas Cowboys"]
 
 
 def test_a_failed_run_submits_nothing(write_recording):
@@ -150,51 +134,29 @@ def test_a_failed_run_submits_nothing(write_recording):
     write_recording(error="reached the turn limit")
     failed = load_recording()
     assert submitted_picks(failed) == []
-    assert priced_recording(failed) == ([], [])
-
-
-def test_the_refused_selection_is_shown_with_its_reason(client, write_recording):
-    write_recording()
-    resp = client.get("/demo")
-    assert "The one it refused" in resp.text
-    assert "Seattle Seahawks" in resp.text
-    assert "Seattle off a bye and the price looks generous." in resp.text
-    assert "under the 2%" in resp.text
-
-
-def test_the_page_names_the_missing_retail_price(client, write_recording, monkeypatch):
-    from fairline import demo
-
-    write_recording(picks=[DALLAS])
-    games = demo.demo_games()
-    dal = next(g for g in games if g.game_id == "demo-nfl-dal-phi")
-    dal.bookmakers = [b for b in dal.bookmakers if b.key == "pinnacle"]
-    monkeypatch.setattr(demo, "demo_games", lambda anchor=None: games)
-    resp = client.get("/demo")
-    assert "No retail book" in resp.text
-    assert "under the 2%" not in resp.text
+    assert priced_recording(failed) == []
 
 
 def test_a_failed_recording_says_it_priced_nothing(client, write_recording):
     write_recording(picks=[], error="reached the 6-turn limit")
     text = client.get("/demo").text
     assert "reached the 6-turn limit" in text
-    assert "Nothing was dropped" not in text
+    assert "Every row cleared" not in text
 
 
 def test_a_recording_that_passed_on_the_slate_says_so(client, write_recording):
     write_recording(picks=[])
     text = client.get("/demo").text
     assert "passed on the slate" in text
-    assert "Nothing was dropped" not in text
+    assert "Every row cleared" not in text
     assert "ended without an accepted" not in text
 
 
-def test_the_page_says_when_nothing_was_dropped(client, write_recording):
+def test_the_page_says_the_gate_holds_the_floor(client, write_recording):
     write_recording(picks=[BUFFALO, DALLAS])
-    resp = client.get("/demo")
-    assert "Nothing was dropped" in resp.text
-    assert "it refused" not in resp.text
+    text = client.get("/demo").text
+    assert "Every row cleared the 2% edge floor" in text
+    assert "<code>submit_picks</code> refuses a side under it" in text
 
 
 def test_the_page_shows_the_trail(client, write_recording):
@@ -248,7 +210,7 @@ def test_every_edge_on_the_page_matches_the_pricing_path(client):
     """Catches a template that formats a figure differently from the source."""
     from fairline.demo import load_recording, priced_recording
 
-    kept, _ = priced_recording(load_recording())
+    kept = priced_recording(load_recording())
     shown = re.findall(r'<td class="num pos" data-label="Edge">([^<]+)</td>', client.get("/demo").text)
     expected = [f"{c.edge_pct * 100:+.2f}%" for c in kept]
     assert shown == expected
@@ -257,7 +219,7 @@ def test_every_edge_on_the_page_matches_the_pricing_path(client):
 def test_staging_pauses_at_the_interrupt(client):
     from fairline.demo import _runs, load_recording, priced_recording
 
-    kept, _ = priced_recording(load_recording())
+    kept = priced_recording(load_recording())
     run_id, ids = _stage(client)
     assert kept
     assert len(ids) == len(kept)
@@ -321,7 +283,7 @@ async def test_the_branch_that_claim_rests_on(client):
     from fairline.demo import load_recording, priced_recording
     from fairline.state import ApprovedPick
 
-    kept, _ = priced_recording(load_recording())
+    kept = priced_recording(load_recording())
     approved = [
         ApprovedPick(pick=kept[0], approved_at=datetime.now(timezone.utc), user_id="demo")
     ]

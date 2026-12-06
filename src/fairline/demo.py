@@ -17,9 +17,10 @@ probability, edge and EV is computed at render by `fair_lines_for` and
 `build_candidates`, the same functions `odds_agent` and `pick_agent` call. A
 reader checking the arithmetic is checking the real implementation.
 
-A submitted pick the 2% edge floor refuses is shown with its rationale, because
-the pipeline declining something the model asked for is worth seeing. Whether
-a given recording has one depends on what the model chose that day.
+A side under the 2% edge floor, or one no retail book prices, never reaches the
+table. submit_picks refuses it and hands the model the reason, so a refusal
+shows up in the trail with the text the model was sent. Whether a given
+recording has one depends on what the model chose that day.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from langgraph.types import Command
 
 from fairline import cost
 from fairline.agents.odds import fair_lines_for
-from fairline.agents.pick import TOOLS_BY_NAME, _brief, _model, build_candidates, offered_tools, pick_agent, price_side
+from fairline.agents.pick import TOOLS_BY_NAME, _brief, _model, build_candidates, offered_tools, pick_agent
 from fairline.agents.pick_tools import pick_tools
 from fairline.agents.validate import validate_agent
 from fairline.db.models import GameResult, LineSnapshot
@@ -182,31 +183,13 @@ def submitted_picks(rec: dict) -> list[dict]:
     return submit["input"]["picks"]
 
 
-def priced_recording(
-    rec: dict, games: list[GameSnapshot] | None = None
-) -> tuple[list[PickCandidate], list[dict]]:
-    """Price what the recorded run submitted, with the real pricing path.
-
-    Returns the candidates that cleared the edge floor and the submitted picks
-    that did not, each with a reason: no retail price at the sharp book's point,
-    or an edge under the floor.
-    """
-    if games is None:
-        games = demo_games()
+def priced_recording(rec: dict) -> list[PickCandidate]:
+    """Price what the recorded run submitted, with the real pricing path."""
+    games = demo_games()
     fair_lines = fair_lines_for(games)
     sim_lines = [SimLine.model_validate(sl) for sl in rec["sim_lines"]]
     state: FairlineState = {"games": games, "fair_lines": fair_lines, "sim_lines": sim_lines}  # type: ignore[typeddict-item]
-    picks = submitted_picks(rec)
-    candidates = build_candidates(state, games, fair_lines, picks)
-    dropped = []
-    for pick in picks:
-        if build_candidates(state, games, fair_lines, [pick]):
-            continue
-        game = next(g for g in games if g.game_id == pick["game_id"])
-        fl = next(f for f in fair_lines if (f.game_id, f.market) == (pick["game_id"], pick["market"]))
-        side = price_side(game, fl, fl.outcomes.index(pick["side"]), sim_lines)
-        dropped.append({**pick, "reason": "no_price" if side.edge is None else "under_floor"})
-    return candidates, dropped
+    return build_candidates(state, games, fair_lines, submitted_picks(rec))
 
 
 def _build_demo_graph(checkpointer):
@@ -227,7 +210,7 @@ def _build_demo_graph(checkpointer):
 
 async def start_run(run_id: str) -> list[dict]:
     """Stage a paused run and return the candidates awaiting approval."""
-    candidates, _ = priced_recording(load_recording())
+    candidates = priced_recording(load_recording())
     checkpointer = MemorySaver(serde=checkpoint_serde())
     graph = _build_demo_graph(checkpointer)
 
