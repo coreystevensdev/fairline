@@ -84,8 +84,8 @@ def check_submit(state: FairlineState, picks: list[dict]) -> tuple[list[PickCand
             errors.append(f"pick {i}: no {market} line for {game_id}")
             continue
         if side not in line.outcomes:
-            outcomes = ", ".join(f'"{o}"' for o in line.outcomes)
-            errors.append(f'pick {i}: side "{side}" is not an outcome of {game_id} {market}. Outcomes: {outcomes}')
+            sides = ", ".join(f'"{o}"' for o in line.outcomes)
+            errors.append(f'pick {i}: {game_id} {market} has no side "{side}". Sides: {sides}')
             continue
 
         earlier = first_seen.setdefault((game_id, market, side), i)
@@ -123,7 +123,7 @@ def _find_line(state: FairlineState, game_id: str, market: str) -> tuple[FairLin
     line = next((fl for fl in lines if fl.market == market), None)
     if line is None:
         names = ", ".join(fl.market for fl in lines) or "none"
-        return None, f"no {market} line for {game_id}. Markets with a fair line: {names}"
+        return None, f"no {market} line for {game_id}. Markets with a sharp no-vig line: {names}"
     return line, ""
 
 

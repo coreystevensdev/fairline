@@ -102,7 +102,7 @@ def test_a_market_with_no_fair_line_is_rejected():
 
 def test_a_side_that_is_not_an_outcome_is_rejected():
     assert check_submit(_state(), [_submit_pick(side="Over 44.5")])[1] == [
-        'pick 1: side "Over 44.5" is not an outcome of game-1 totals. Outcomes: "Over", "Under"'
+        'pick 1: game-1 totals has no side "Over 44.5". Sides: "Over", "Under"'
     ]
 
 
@@ -223,9 +223,9 @@ def test_price_check_lists_the_slate_for_an_unknown_game():
 
 
 def test_price_check_lists_the_markets_with_a_fair_line():
-    assert price_check(_state(), "game-1", "h2h") == ("no h2h line for game-1. Markets with a fair line: totals", True)
+    assert price_check(_state(), "game-1", "h2h") == ("no h2h line for game-1. Markets with a sharp no-vig line: totals", True)
     assert price_check({**_state(), "fair_lines": []}, "game-1", "h2h") == (
-        "no h2h line for game-1. Markets with a fair line: none", True)
+        "no h2h line for game-1. Markets with a sharp no-vig line: none", True)
 
 
 def test_price_check_agrees_with_build_candidates():

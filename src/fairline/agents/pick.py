@@ -351,12 +351,12 @@ def _build_prompt(
         sections.append(
             f"GAME: {game.away_team} @ {game.home_team} -- {game.commence_time.strftime('%a %b %d %I:%M %p UTC')}\n"
             f"  game_id: {game.game_id}\n"
-            f"  Fair probabilities (no-vig):\n{fl_text}{trend_text}{stats_text}{wx_text}{inj_text}{steam_text}"
+            f"  Sharp no-vig probabilities:\n{fl_text}{trend_text}{stats_text}{wx_text}{inj_text}{steam_text}"
         )
 
     return (
-        "You are a sharp sports betting analyst. Review the following games and their no-vig fair probabilities "
-        "derived from the sharp-line reference. Identify the highest-edge betting opportunities.\n\n"
+        "You are a sports betting analyst. Review the following games and their sharp no-vig probabilities, "
+        "the sharp book's prices with the vig removed. Identify the highest-edge betting opportunities.\n\n"
         "For each recommended pick:\n"
         "- Market types: h2h (moneyline), spreads (against the spread), totals (over/under)\n"
         "- Confidence follows the lower of the blended edge and the sharp-only edge, so the sim can lower "
