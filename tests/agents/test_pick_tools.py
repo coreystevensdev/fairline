@@ -23,7 +23,7 @@ from fairline.agents.pick_tools import (
 )
 from fairline.db.models import Base
 from fairline.sim import SCENARIOS
-from fairline.state import BookmakerOdds
+from fairline.state import BookmakerOdds, FairLine
 from tests.agents.test_pick import (
     PINNACLE_SPREADS,
     _fl,
@@ -263,6 +263,29 @@ def test_price_check_takes_the_unders_sim_from_the_sim_agents_over_line():
     text, _ = price_check(state, "game-1", "totals")
     assert 'side "Over" at 44.5: sharp 50.0%, sim 58.0%' in text
     assert 'side "Under" at 44.5: sharp 50.0%, sim 42.0%' in text
+
+
+def _gap_state() -> dict:
+    # prints sharp 46.8% and sim 57.7%, though unrounded they differ by 10.98, which prints as 11.0
+    line = FairLine(game_id="game-1", market="h2h", outcomes=["Kansas City Chiefs", "Las Vegas Raiders"],
+                    fair_probs=[0.5324, 0.4676], source_book="pinnacle")
+    return {**_state(), "games": [_h2h_game(150)], "fair_lines": [line],
+            "sim_lines": [_sim(market="h2h", selection="Las Vegas Raiders", probability=0.5774)]}
+
+
+def test_price_check_prints_the_sims_gap_from_the_figures_it_prints():
+    text, _ = price_check(_gap_state(), "game-1", "h2h")
+    assert 'side "Las Vegas Raiders": sharp 46.8%, sim 57.7% (+10.9 pp vs sharp), blended' in text
+    assert 'side "Kansas City Chiefs": sharp 53.2%, sim 42.3% (-10.9 pp vs sharp), blended' in text
+
+
+def test_a_gap_worked_out_from_price_check_traces():
+    """Three demo recordings had a submit refused for citing a sim-minus-sharp gap that no tool printed."""
+    state = _gap_state()
+    text, _ = price_check(state, "game-1", "h2h")
+    state = {**state, "pick_messages": _state(text)["pick_messages"]}
+    pick = _submit_pick(market="h2h", side="Las Vegas Raiders", rationale="the sim is +10.9 pp above the sharp line")
+    assert check_submit(state, [pick])[1] == []
 
 
 async def test_line_history_lists_each_book_and_side(session_factory):

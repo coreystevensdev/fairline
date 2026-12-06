@@ -151,7 +151,12 @@ def price_check(state: FairlineState, game_id: str, market: str) -> tuple[str, b
     for idx in range(len(fl.outcomes)):
         side = price_side(game, fl, idx, state["sim_lines"])
         at = f" at {_point_text(market, side.point)}" if side.point is not None else ""
-        sim = "none" if side.sim_prob is None else f"{side.sim_prob:.1%}"
+        if side.sim_prob is None:
+            sim = "none"
+        else:
+            # rounded first, since the figure check only traces a gap equal to the printed figures' difference
+            gap = round(side.sim_prob * 100, 1) - round(side.sharp_prob * 100, 1)
+            sim = f"{side.sim_prob:.1%} ({gap:+.1f} pp vs sharp)"
         text = (
             f'side "{side.outcome}"{at}: sharp {side.sharp_prob:.1%}, sim {sim}, '
             f"blended {side.blended_prob:.1%}"
