@@ -80,7 +80,8 @@ PRICE_CHECK_TOOL = {
     "name": "price_check",
     "description": (
         "Price every side of one market at the sharp book's point: the sharp no-vig, sim and "
-        "blended probabilities, the best retail price at that point with its implied "
+        "blended probabilities, the sim's gap from the sharp no-vig in percentage points, "
+        "the best retail price at that point with its implied "
         "probability, the blended edge and EV, whether that edge clears the "
         f"{_MIN_EDGE_PCT:.0%} floor, the sharp-only edge, and the highest confidence the "
         "lower of the two edges allows."
