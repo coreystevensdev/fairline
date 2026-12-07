@@ -14,6 +14,15 @@ Every bookmaker builds a margin into its odds, called vig. Strip the vig out of 
 
 Each pick is signed by the agent that produced it, and those agents are graded on closing line value: did the price beat where the market finished, rather than did the bet win. That is the harder standard, and the one that separates edge from luck.
 
+## Engineering at a glance
+
+- LangGraph human approval checkpoint and deterministic validation of model outputs.
+- Recorded agent replay demonstrates the approval flow without live model calls.
+- Reported 807 tests and an 18-case evaluation dataset.
+- Public dashboard uses labeled seeded data; it does not demonstrate real-world returns or execute wagers.
+
+[How it works](#how-it-works) · [Evaluation](#eval-harness) · [Known limitations](#known-limitations)
+
 ## Problem
 
 Retail sports bettors lose because they bet off public lines that already carry bookmaker margin. Closing Line Value (CLV) is the market-validated signal that separates long-run winners from losers: if you consistently beat the closing line, you have genuine edge. No public tool automates this research pipeline end-to-end with HITL approval built in.
