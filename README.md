@@ -36,9 +36,7 @@ flowchart TD
     K --> L[END]
 ```
 
-`weather_agent`, `injury_agent`, `stats_agent`, and `signal_agent` run in parallel via LangGraph's `Send()` API and share no data dependency; all four converge on `trends_agent` before the sim runs.
-
-Weather, injury, statistics and signal nodes run concurrently using LangGraph's Send API. The pick agent is the only model-directed step; the remaining graph follows a fixed sequence. Code validates submitted candidates before the human approval checkpoint. PostgreSQL stores approved records and run status.
+The graph contains 11 nodes. Weather, injury, statistics and signal nodes run concurrently using LangGraph's Send API. The pick agent is the only model-directed step; the remaining graph follows a fixed sequence. Code validates submitted candidates before the human approval checkpoint. PostgreSQL stores approved records and run status.
 
 ## Engineering highlights
 
@@ -70,7 +68,7 @@ docker compose up
 
 API is available at `http://localhost:8000`. The `/health` endpoint confirms the service is running.
 
-Without `DATABASE_URL` the service still runs picks end to end but skips persistence, logging a warning at boot. Set `FAIRLINE_ENV=production` to turn that fallback into a boot failure; a deployment that silently drops pick history has no CLV record.
+Without `DATABASE_URL` the service still runs picks end to end but skips persistence, logging a warning at boot. Set `FAIRLINE_ENV=production` to require database configuration at startup.
 
 **Create a user and API key:**
 
@@ -78,7 +76,7 @@ Without `DATABASE_URL` the service still runs picks end to end but skips persist
 python -m fairline create-user --email you@example.com
 ```
 
-The key is printed once; only its SHA-256 hash is stored. Identity comes from the key on every request, so there is no user_id field anywhere in the API. Without `DATABASE_URL` (local demo), requests run as a fixed `demo` principal and no key is needed.
+The key is printed once; only its SHA-256 hash is stored. Authenticated request identity is derived from the API key. Without `DATABASE_URL` (local demo), requests run as a fixed `demo` principal and no key is needed.
 
 **Start a picks run:**
 
@@ -135,7 +133,7 @@ pip install -e ".[dev]"
 python -m eval
 ```
 
-The documented result is 18/18 passing. The expected-value calculation in the harness duplicates the production formula; other core calculations are imported from the application.
+The documented result is 18/18 passing. The harness imports probability conversion, vig removal and CLV calculations from the application. Expected-value calculations and structural checks are implemented separately in the harness, so these cases do not directly exercise the corresponding production validation paths.
 
 ## Known limitations
 
