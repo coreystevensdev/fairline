@@ -1,8 +1,6 @@
 # Known limitations, in full
 
-The README carries the nine that change how you read the product. These are the rest:
-mostly per-sport data-source caveats that matter if you are extending a split or
-debugging why one is missing, and not before.
+This document supplements the README with platform and sport-specific data-source limitations.
 
 ## Platform and data sources
 
