@@ -4,7 +4,7 @@ Original detailed implementation and operational notes, retained for reference.
 
 ## Problem
 
-Retail sports bettors lose because they bet off public lines that already carry bookmaker margin. Closing Line Value (CLV) is the market-validated signal that separates long-run winners from losers: if you consistently beat the closing line, you have genuine edge. No public tool automates this research pipeline end-to-end with HITL approval built in.
+Fairline collects sports market data, compares prices and records human-reviewed model outputs. Closing line value (CLV) is used as a research metric; positive CLV alone does not establish profitability or predictive accuracy.
 
 ## Solution
 
@@ -109,7 +109,7 @@ Grading pulls final scores (up to 3 days back, the API maximum), settles each pi
 SELECT COUNT(*), AVG(clv), SUM(profit_units) FROM picks WHERE result IS NOT NULL;
 ```
 
-Positive average CLV with a losing `profit_units` over a small sample means variance; negative CLV with a winning record means luck that will not hold.
+CLV and realized results can diverge. Small samples do not establish the cause of that divergence or future performance.
 
 ### Trends
 
@@ -127,15 +127,15 @@ Also served at `GET /api/trends?team=...&last_n=10`. Coverage grows with collect
 
 ### Research context
 
-The pick agent receives two additional research inputs:
+The pick agent receives additional research inputs:
 
-**Schedule spots.** Rest days, back-to-back flags, and games-in-last-7 are computed from stored results (no new data source) and ride the same "Recent form" prompt line as trends. Rest is the most mispriced situational factor in the NBA, and it costs nothing to know.
+**Schedule spots.** Rest days, back-to-back flags, and games-in-last-7 are computed from stored results (no new data source) and ride the same "Recent form" prompt line as trends. These features are derived from existing records without additional provider requests.
 
 **Injuries.** An `injury_agent` node reads ESPN's public injury feed per league, and code (never the LLM) converts absences to bounded margin adjustments: an out NFL quarterback is worth about five and a half points, questionable counts half, everything is capped at eight per team, and every counted absence is listed in the pick prompt so the reviewer sees which name moved the number. The design doc planned LLM extraction here; the feed turned out to be structured JSON, so the extraction step needs no model at all.
 
 **Weather.** For outdoor NFL games inside the 16-day forecast horizon, a `weather_agent` node pulls the kickoff-hour wind, temperature, and precipitation from Open-Meteo (free, keyless). The reading lands in the pick prompt, and wind feeds a bounded totals adjustment in the sim: about a third of a point off the expected total per mph over 10, capped at 7 points. Domes are skipped; the adjustment is code, not narrative.
 
-The standing rule ties this together: Claude reads what the pipeline hands it and never invents a fact. A rationale citing 20 mph wind traces to a forecast the system actually fetched.
+The prompt supplies retrieved context. Numeric validation checks selected figures against supplied data but cannot guarantee factual attribution or correct interpretation.
 
 ### Agent records
 
@@ -153,9 +153,9 @@ steam:   3-2-0 avg_clv=+0.0167 units=+0.77 n=5
 model:   1-1-1 avg_clv=+0.0061 units=-0.29 n=3
 ```
 
-Note the ordering: `model` is the only agent with negative units and still has positive CLV, which is the case the whole metric exists for. Twelve picks is far too few to tell you anything about the agents, and is only here so the page has something to render.
+These twelve seeded records illustrate the dashboard and do not establish agent performance.
 
-Win rate is noisy and gameable; average CLV is the grade that matters, and it is the same standard for every agent. All four leagues flow through the same settlement and grading, so records are comparable across sports (`--sport all` on settle and grade covers every league in one cron entry, one API request per league).
+The leaderboard reports average CLV alongside recorded outcomes for each agent. All four leagues flow through the same settlement and grading, so records are comparable across sports (`--sport all` on settle and grade covers every league in one cron entry, one API request per league).
 
 ### Player props
 
