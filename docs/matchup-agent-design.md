@@ -1,9 +1,9 @@
 # Matchup agent design
 
-**Status, November 2026.** The splits half shipped for four leagues, in
+**Status, November 2026.** The split computation is implemented for four leagues, in
 `matchup.py` plus the MLB, NHL and NBA modules: code computes the splits,
 shrinks small samples toward the market line, and writes the rationale string.
-The LLM half did not. `anthropic` is imported in exactly one file,
+The proposed LLM component is not implemented. `anthropic` is imported in exactly one file,
 `agents/pick.py`, so nothing selects which splits matter for a given prop
 except the code that computes them, and `describe_splits` writes the rationale
 rather than a model. Read the LLM sections below as specification.
@@ -44,9 +44,7 @@ splits, each returning (hits, attempts) against the current line:
 - with / without a designated teammate active (phase 2 of this doc)
 
 Pre-registered means the set is fixed in code before the season, not chosen
-per prop. Letting anything search for the best-looking split is the
-multiple-comparisons trap that makes every prop "8 of the last 10" at
-something. New splits can be added, but they start unproven (see validation).
+per prop. This reduces bias from selecting favorable subsets after observing results. New splits can be added, but they start unproven (see validation).
 
 ## Shrinkage
 
@@ -77,8 +75,7 @@ The extension of the agent leaderboard down one level: every pick records
 which splits fed it, and settlement attributes CLV per split. A season of
 data answers "does the vs-similar-defense angle actually beat closing prop
 lines?" per angle. Angles with non-positive CLV over a real sample get their
-weight zeroed. No manual filter user audits their filters; this is the part
-only the automated version can do.
+weight zeroed. The proposed evaluation records results for individual splits.
 
 ## Out of scope for v1
 
