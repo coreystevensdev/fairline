@@ -11,6 +11,16 @@ body {
 
 main { max-width: 1080px; margin: 0 auto; padding: var(--space-4) var(--space-3) var(--space-5); }
 
+.site-footer {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 var(--space-3) var(--space-4);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.site-footer p { border-top: 1px solid var(--hairline); margin: 0; padding-top: var(--space-3); }
+.site-footer a { color: var(--text); }
+
 header.site {
   border-bottom: 1px solid var(--hairline);
   padding: var(--space-3);
@@ -129,6 +139,7 @@ button.act.quiet:hover { background: var(--ink-raised); color: var(--text); }
    the approve buttons entirely off screen. */
 @media (max-width: 760px) {
   main { padding: var(--space-3) var(--space-2) var(--space-4); }
+  .site-footer { padding: 0 var(--space-2) var(--space-4); }
 
   table, tbody, tr, td { display: block; width: 100%; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
