@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# The oldest uv this repo accepts. 0.8.9 was in seven advisories, the one that
+# mattered being GHSA-hq85-5cpj-mr62. Clearing all seven needs above 0.13.9.
+env:
+  UV_FLOOR: "0.13.10"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,12 +27,11 @@ jobs:
       # dependency graph scans. --locked rather than --frozen: both install from
       # the lock but only --locked fails when it no longer matches pyproject,
       # which replaces the separate `uv lock --check` step this had.
-      # setup-uv reading pyproject rather than `pip install uv`, which took
-      # whatever was latest that morning. The floor lives in [tool.uv]
-      # required-version, so one declaration binds CI and a local checkout alike.
+      # setup-uv rather than `pip install uv`, which took whatever was latest
+      # that morning. UV_FLOOR keeps it above the versions with open advisories.
       - uses: astral-sh/setup-uv@v10.4.1
         with:
-          version-file: pyproject.toml
+          version: ">=${{ env.UV_FLOOR }}"
           enable-cache: true
       - run: uv sync --locked --extra dev
 
@@ -37,12 +41,12 @@ jobs:
       # so this asserts it against the same floor.
       - name: The image pin satisfies the uv floor
         run: |
-          floor=$(grep -oE 'required-version = ">=[0-9.]+"' pyproject.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          floor="$UV_FLOOR"
           pin=$(grep -oE 'astral-sh/uv:[0-9.]+' Dockerfile | cut -d: -f2)
           [ -n "$floor" ] && [ -n "$pin" ] || { echo "could not read floor=$floor pin=$pin"; exit 1; }
           lowest=$(printf '%s\n%s\n' "$floor" "$pin" | sort -V | head -1)
           [ "$lowest" = "$floor" ] || {
-            echo "Dockerfile pins uv $pin, below the $floor floor in pyproject"; exit 1; }
+            echo "Dockerfile pins uv $pin, below the $floor floor"; exit 1; }
           echo "Dockerfile pins uv $pin, floor is $floor"
       # 23 errors had accumulated with no lint step, including ten unused
       # imports and four named lambdas in sim.py, the quant core.
