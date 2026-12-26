@@ -1,155 +1,106 @@
 # Fairline
 
-[![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![810 tests](https://img.shields.io/badge/tests-810-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
-[![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
+[![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
+[![810 tests](https://img.shields.io/badge/tests-810-brightgreen)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
 
-Fairline is a Python research application for sports market data and human-reviewed model outputs. It uses LangGraph to coordinate data collection, a bounded Claude tool loop and an approval checkpoint before recording candidates.
+Fairline is a research tool for sports betting prices. An AI agent looks for odds that seem mispriced, code checks the agent's work, and a person approves every pick.
 
-[Public dashboard](https://fairline.coreystevens.dev/) · [Recorded approval demo](https://fairline.coreystevens.dev/demo)
+**[Try the live demo](https://fairline.coreystevens.dev/demo)** or [see the dashboard](https://fairline.coreystevens.dev/)
 
-The dashboard uses labeled sample data. The interactive demo replays a recorded agent run without calling a model. Neither demonstrates real-world returns, and the application does not place wagers.
+Built with Python, LangGraph, Claude, FastAPI and PostgreSQL.
+
+![Fairline's approval step. Two suggested picks are listed with their prices and expected value, and the run is paused until a person confirms the ticked ones or declines them all.](docs/demo.png)
+
+> [!NOTE]
+> The public site uses sample data, and Fairline never places a bet.
+
+## Problem
+
+Every sportsbook sets its own price on a game, and each price has a fee built in. Finding a good one means comparing many books and repeating the same math. An AI agent can do that legwork, but it can also invent a number or sound too sure of itself.
+
+## Solution
+
+Fairline collects odds, injuries, weather and team stats, takes the built-in fee out of the prices, and simulates each game from past results. The AI agent then looks up what it needs and suggests picks.
+
+Code checks the picks before a person sees them. The whole list goes back to the agent, with the reasons, if any pick:
+
+- names a game or bet that does not exist
+- quotes a percentage or price that is not in the data
+- claims more confidence than the prices support
+
+A person then approves or declines them. Approved picks are saved last, by the step the picture calls the validator.
+
+## Evaluation
+
+| Check | Result | What it tells you |
+| --- | --- | --- |
+| Math cases | 18 of 18 pass | Removing the fee and comparing with the closing price match worked examples. The other ten test a copied formula or sample picks, so they prove less |
+| Automated tests | 810 pass | The code, including the rules that send picks back, does what it should |
+| Quality of the picks | Not measured | There is no evidence yet that the agent's picks win |
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    A[POST /api/runs] --> B[odds_agent: fetch Pinnacle odds, strip vig]
-    B -->|error| Z[END]
-    B -->|success, fan out via Send| C[weather_agent]
-    B -->|success, fan out via Send| D[injury_agent]
-    B -->|success, fan out via Send| S[stats_agent]
-    B -->|success, fan out via Send| G1[signal_agent]
-    C --> E[trends_agent]
-    D --> E
-    S --> E
-    G1 --> E
-    E --> F[sim_agent]
-    F --> G[pick_agent: Claude tool loop]
-    G -->|tool calls| T[pick_tools: price_check, line_history, simulate]
-    T -->|results, or a rejected submit| G
-    T -->|submit_picks accepted| H{hitl_review: LangGraph interrupt}
-    G -->|error, or nothing to price| H
-    H --> I[User reviews candidates via GET /api/runs/id]
-    I --> J[POST /api/runs/id/approve]
-    J --> K[validate_agent: record CLV baseline]
-    K --> L[END]
+flowchart LR
+    O["Get odds,<br/>remove the fee"] --> R["Weather, injuries, stats and<br/>line moves, all at once"]
+    R --> S["Trends, then<br/>simulations"]
+    S --> C["Claude chooses<br/>its lookups"]
+    C <--> K["Prices, line history,<br/>simulations"]
+    C --> V{"Code checks<br/>the picks"}
+    V -->|sent back with a reason| C
+    V -->|passed| H{"Person<br/>approves"}
+    H --> D[("PostgreSQL")]
 ```
 
-The graph contains 11 nodes. Weather, injury, statistics and signal nodes run concurrently using LangGraph's Send API. The pick agent is the only model-directed step; the remaining graph follows a fixed sequence. Code validates submitted candidates before the human approval checkpoint. PostgreSQL stores approved records and run status.
+Only the Claude step decides what to do next, and it gets at most 6 turns with 8 lookups each. Everything else runs in a fixed order. The [full graph](docs/readme-engineering-reference.md#how-it-works) has 11 nodes.
 
-## Engineering highlights
+## Tech stack
 
-- Structured tool calls with bounded execution and deterministic output validation.
-- Human approval through LangGraph interrupt and resume.
-- API-key authentication with server-side ownership checks.
-- Model spending controls through the rolling-cost-cap Python package.
-- LangSmith tracing for graph execution and approval.
-- Historical records and closing-line comparison for research.
-
-## Technology stack
-
-| Layer | Tools |
-| --- | --- |
-| API | Python, FastAPI, httpx |
-| Orchestration | LangGraph, Anthropic Claude |
-| Data | PostgreSQL, SQLAlchemy |
-| Testing | pytest, respx |
-| Observability | LangSmith |
-| Billing integration | Stripe webhooks |
+| Layer | Technology | Why |
+| --- | --- | --- |
+| Workflow | LangGraph | Runs the research steps side by side and can stop for a person's approval |
+| AI model | Claude with tool use | Chooses its own lookups, but every call has to fit a strict format |
+| Odds | The Odds API | One request returns a reference price and the retail prices it is compared with |
+| API | FastAPI with hashed API keys | The server reads the user from the key, so a caller cannot claim to be someone else |
+| Storage | PostgreSQL | Keeps approved picks, so each price can be compared with the last one before the game |
+| Spending limit | [rolling-cost-cap](https://github.com/coreystevensdev/rolling-cost-cap) | Checks what a model call could cost before making it, so a runaway job stops at the budget |
 
 ## Getting started
 
 ```bash
-cp .env.example .env
-# fill in ANTHROPIC_API_KEY, ODDS_API_KEY, BALLDONTLIE_API_KEY
-docker compose up
+git clone https://github.com/coreystevensdev/fairline.git
+cd fairline
+cp .env.example .env     # add your Anthropic, Odds API and BALLDONTLIE keys
+docker compose up        # then open http://localhost:8000
 ```
 
-API is available at `http://localhost:8000`. The `/health` endpoint confirms the service is running.
+The [engineering reference](docs/readme-engineering-reference.md#getting-started) shows how to create a user, start a run and approve it. Simulations stay empty until you [load past results](docs/readme-engineering-reference.md#running-a-season).
 
-Without `DATABASE_URL` the service still runs picks end to end but skips persistence, logging a warning at boot. Set `FAIRLINE_ENV=production` to require database configuration at startup.
-
-**Create a user and API key:**
-
-```bash
-python -m fairline create-user --email you@example.com
-```
-
-The key is printed once; only its SHA-256 hash is stored. Authenticated request identity is derived from the API key. Without `DATABASE_URL` (local demo), requests run as a fixed `demo` principal and no key is needed.
-
-**Start a picks run:**
-
-```bash
-curl -s -X POST http://localhost:8000/api/runs \
-  -H "Authorization: Bearer $FAIRLINE_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"sport": "americanfootball_nfl"}' | jq
-```
-
-**Approve candidates:**
-
-```bash
-curl -s -X POST http://localhost:8000/api/runs/{run_id}/approve \
-  -H "Authorization: Bearer $FAIRLINE_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"approved_pick_ids": ["pick-uuid-1", "pick-uuid-2"]}' | jq
-```
-
-### Tracing
-
-Add your LangSmith key to `.env` to enable run tracing:
-
-```bash
-LANGCHAIN_API_KEY=lsv2_pt_...
-LANGCHAIN_TRACING_V2=true
-LANGCHAIN_PROJECT=fairline
-```
-
-Each picks run produces two traces in the LangSmith UI:
-
-- `picks/americanfootball_nfl/2026-01-15` covers odds fetch, fair-line derivation, Claude pick generation, and the HITL pause
-- `approve/<run_id[:8]>` covers the resume and pick persistence
-
-Tracing is optional. The service starts and runs normally without `LANGCHAIN_API_KEY` set.
-
-**Run tests (no API keys needed):**
+## Testing
 
 ```bash
 pip install -e ".[dev]"
-pytest -q
+pytest -q          # no API keys or network needed
+python -m eval     # the 18 math cases
 ```
 
----
-
-## Testing and evaluation
-
-The test count is in the badge at the top, where CI checks it against pytest. The evaluation is an 18-case deterministic dataset that covers probability normalization, expected value calculations, closing-line calculations, filtering and structural validity. It does not measure model prediction quality.
-
-Run the offline evaluation without API keys:
-
-```bash
-pip install -e ".[dev]"
-python -m eval
-```
-
-The documented result is 18/18 passing. The harness imports probability conversion, vig removal and CLV calculations from the application. Expected-value calculations and structural checks are implemented separately in the harness, so these cases do not directly exercise the corresponding production validation paths.
+CI requires 100% statement and branch coverage.
 
 ## Known limitations
 
-- Pending approvals and agent transcripts are stored in memory and do not survive restarts.
-- Closing-line data is a near-start snapshot, not necessarily the final market price.
-- The public dashboard uses seeded data; there is no evidence that the agent improves prediction performance.
-- Stripe updates the subscription flag, but application features do not currently enforce it.
-- The spending ledger is process-local and resets on restart.
-- Figure validation does not establish that narrative claims, directions or arithmetic are correct.
-- Data availability varies by sport and provider.
+- Nothing here shows that the agent's picks win. The demo replays one recorded run on sample data.
+- The code check confirms that each price and percentage appears somewhere in the data, not that it belongs to that game. It can't judge the agent's reasoning.
+- Runs waiting for approval and the spending total are held in memory. A restart drops the runs and sets the total back to zero.
+- Pinnacle is its first choice for a reference price, but live requests only ask for US sportsbooks, so they would use BetOnline or MyBookie.
 
-See [engineering reference](docs/readme-engineering-reference.md#known-limitations) and [additional limitations](docs/known-limitations.md).
+[The full list](docs/readme-engineering-reference.md#known-limitations) has more, and [known-limitations.md](docs/known-limitations.md) covers each sport's data.
 
 ## Documentation
 
-- [Engineering reference](docs/readme-engineering-reference.md): data sources, implementation details, operational commands and evaluation.
-- [Matchup agent design](docs/matchup-agent-design.md)
-- [Known limitations](docs/known-limitations.md)
-- [Evaluation dataset](eval/dataset.jsonl)
+- [Engineering reference](docs/readme-engineering-reference.md): data sources, simulation model, commands and tracing
+- [Matchup agent design](docs/matchup-agent-design.md) and [simulation design](docs/sim-design.md)
+- [Evaluation cases](eval/dataset.jsonl)
+
+## License
+
+[MIT](LICENSE)
