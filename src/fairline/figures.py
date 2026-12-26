@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 
-_PERCENT = re.compile(r"(?<![\w.])([-+]?\d+(?:\.\d+)?)\s?(?:%|percent(?:age(?:[\s-]points?)?)?\b|pct\b|pp\b)")
+_UNIT = r"\s?(?:%|percent(?:age(?:[\s-]points?)?)?\b|pct\b|pp\b)"
+_PERCENT = re.compile(rf"(?<![\w.])([-+]?\d+(?:\.\d+)?){_UNIT}")
 _PRICE = re.compile(r"(?<![\w.])([-+]\d{3,})(?!\d|\.\d|%)")
-_PROBABILITY = re.compile(r"(?<![\w.])[-+]?0?\.\d+")  # sources only, read as value * 100
+# sources only, read as value * 100 unless a unit makes it a percentage; the \d stops 0.75% matching as 0.7
+_PROBABILITY = re.compile(rf"(?<![\w.])[-+]?0?\.\d+(?!\d|{_UNIT})")
 _SIGNS = str.maketrans(
     dict.fromkeys("\u2010\u2011\u2012\u2013\u2212\ufe63\uff0d", "-") | dict.fromkeys("\ufe62\uff0b", "+")
 )

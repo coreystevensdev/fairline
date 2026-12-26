@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions)
-[![807 tests](https://img.shields.io/badge/tests-807-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
+[![810 tests](https://img.shields.io/badge/tests-810-brightgreen)](https://github.com/coreystevensdev/fairline/actions)
 [![18-case eval](https://img.shields.io/badge/eval-18%20cases-blue)](eval/dataset.jsonl)
 
 Fairline is a Python research application for sports market data and human-reviewed model outputs. It uses LangGraph to coordinate data collection, a bounded Claude tool loop and an approval checkpoint before recording candidates.
@@ -124,7 +124,7 @@ pytest -q
 
 ## Testing and evaluation
 
-The repository reports 807 automated tests and an 18-case deterministic evaluation dataset. The evaluation covers probability normalization, expected value calculations, closing-line calculations, filtering and structural validity. It does not measure model prediction quality.
+The repository reports 810 automated tests and an 18-case deterministic evaluation dataset. The evaluation covers probability normalization, expected value calculations, closing-line calculations, filtering and structural validity. It does not measure model prediction quality.
 
 Run the offline evaluation without API keys:
 

@@ -259,8 +259,8 @@ def simulate(state: FairlineState, game_id: str, scenario: str) -> tuple[str, bo
     markets = sorted(probs, key=SIM_MARKETS.index)
     parts, flags = [], []
     for n, market in enumerate(markets):
-        # round before the sign so a rounding-error negative never prints as -0.0
-        change = round((probs[market] - base[market]) * 100, 1) + 0.0
+        # rounded first, since the figure check only traces a change equal to the printed figures' difference
+        change = round(probs[market] * 100, 1) - round(base[market] * 100, 1)
         note = " vs as_reported" if n == 0 else ""
         if change:
             # an input that helped the home side or the Over lowers its number when removed
