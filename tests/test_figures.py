@@ -28,6 +28,14 @@ def test_a_decimal_probability_in_a_source_reads_as_a_percentage():
     assert untraced_figures("41.7%", ["probability 0.417"]) == []
 
 
+def test_a_percentage_under_one_is_not_also_read_as_a_probability():
+    assert untraced_figures("0.7%", ["moved -0.7%"]) == []
+    assert untraced_figures("70%", ["moved -0.7%"]) == ["70%"]
+    assert untraced_figures("70%", ["moved 0.7 pp"]) == ["70%"]
+    # backing off to the 0.7 inside 0.75% would let the 70 trace again
+    assert untraced_figures("70%", ["moved -0.75%"]) == ["70%"]
+
+
 def test_every_percentage_spelling_is_checked():
     assert untraced_figures("up 3 percentage points", []) == ["3 percentage points"]
     for text in ("3 pct", "3pp", "3 percent", "3 percentage", "3 percentage-point"):
