@@ -47,12 +47,11 @@ config:
     wrappingWidth: 280
 ---
 flowchart TB
-    G["Gather odds, injuries, weather and stats"] --> S["Simulate each game"]
-    S --> C["Claude looks things up and suggests picks"]
+    G["Gather data and simulate each game"] --> C["Claude looks things up<br/>and suggests picks"]
     C <--> K["Prices, line history, simulations"]
     C --> V["Code checks the picks"]
     V -->|sent back with reasons| C
-    V -->|passed| H["A person approves"]
+    V --> H["A person approves"]
     H --> D[("PostgreSQL")]
 ```
 
