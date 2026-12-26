@@ -124,7 +124,7 @@ pytest -q
 
 ## Testing and evaluation
 
-The repository reports 810 automated tests and an 18-case deterministic evaluation dataset. The evaluation covers probability normalization, expected value calculations, closing-line calculations, filtering and structural validity. It does not measure model prediction quality.
+The test count is in the badge at the top, where CI checks it against pytest. The evaluation is an 18-case deterministic dataset that covers probability normalization, expected value calculations, closing-line calculations, filtering and structural validity. It does not measure model prediction quality.
 
 Run the offline evaluation without API keys:
 
