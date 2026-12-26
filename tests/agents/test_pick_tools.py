@@ -288,6 +288,30 @@ def test_a_gap_worked_out_from_price_check_traces():
     assert check_submit(state, [pick])[1] == []
 
 
+def _change_state() -> dict:
+    # prints 42.3% as reported and 44.4% without injuries, though unrounded they differ by 2.16, which prints as 2.2
+    scenarios = {"as_reported": {"h2h": 0.4226}, "without_injuries": {"h2h": 0.4442}}
+    return {**_gap_state(), "sim_scenarios": {"game-1": scenarios}}
+
+
+def test_simulate_prints_the_change_from_the_figures_it_prints():
+    state = _change_state()
+    assert [simulate(state, "game-1", s)[0] for s in ("as_reported", "without_injuries")] == [
+        "Las Vegas Raiders @ Kansas City Chiefs, as_reported: home win 42.3% (+0.0 pp vs as_reported)",
+        "Las Vegas Raiders @ Kansas City Chiefs, without_injuries: home win 44.4% (+2.1 pp vs as_reported; "
+        "the reported injuries favor Las Vegas Raiders by 2.1 pp)",
+    ]
+
+
+def test_a_change_worked_out_from_simulate_traces():
+    state = _change_state()
+    results = [simulate(state, "game-1", s)[0] for s in ("as_reported", "without_injuries")]
+    state = {**state, "pick_messages": _state(*results)["pick_messages"]}
+    pick = _submit_pick(market="h2h", side="Las Vegas Raiders",
+                        rationale="the reported injuries cost Kansas City 2.1 pp, 44.4% down to 42.3%")
+    assert check_submit(state, [pick])[1] == []
+
+
 async def test_line_history_lists_each_book_and_side(session_factory):
     earlier = NOW - timedelta(hours=2)
     async with session_factory() as session:
