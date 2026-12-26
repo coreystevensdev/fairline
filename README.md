@@ -41,14 +41,18 @@ A person then approves or declines them. Approved picks are saved last, by the s
 ## Architecture
 
 ```mermaid
-flowchart LR
-    O["Get odds,<br/>remove the fee"] --> R["Weather, injuries, stats and<br/>line moves, all at once"]
-    R --> S["Trends, then<br/>simulations"]
-    S --> C["Claude chooses<br/>its lookups"]
-    C <--> K["Prices, line history,<br/>simulations"]
-    C --> V{"Code checks<br/>the picks"}
-    V -->|sent back with a reason| C
-    V -->|passed| H{"Person<br/>approves"}
+---
+config:
+  flowchart:
+    wrappingWidth: 280
+---
+flowchart TB
+    G["Gather odds, injuries, weather and stats"] --> S["Simulate each game"]
+    S --> C["Claude looks things up and suggests picks"]
+    C <--> K["Prices, line history, simulations"]
+    C --> V["Code checks the picks"]
+    V -->|sent back with reasons| C
+    V -->|passed| H["A person approves"]
     H --> D[("PostgreSQL")]
 ```
 
