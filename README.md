@@ -34,7 +34,7 @@ A person then approves or declines them. Approved picks are saved last, by the s
 
 | Check | Result | What it tells you |
 | --- | --- | --- |
-| Math cases | 18 of 18 pass | Removing the fee and comparing with the closing price match worked examples. The other ten test a copied formula or sample picks, so they prove less |
+| Math cases | 18 of 18 pass | The math for the fee and the closing price matches worked examples. The other ten test a copied formula or sample picks, so they prove less |
 | Automated tests | 810 pass | The code, including the rules that send picks back, does what it should |
 | Quality of the picks | Not measured | There is no evidence yet that the agent's picks win |
 
