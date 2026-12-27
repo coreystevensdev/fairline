@@ -478,6 +478,13 @@ def build_candidates(
     return candidates
 
 
+_REFUSED = {
+    "monthly-budget": "Monthly model budget is spent",
+    "absolute-ceiling": "This model call could cost more than the limit for one call",
+    "rolling-median": "This model call could cost far more than recent ones",
+}
+
+
 async def pick_agent(state: FairlineState, session_factory=None) -> dict:
     """One model turn. pick_tools answers it and the graph comes back until a submit is accepted."""
     games = state.get("games", [])
@@ -517,7 +524,7 @@ async def pick_agent(state: FairlineState, session_factory=None) -> dict:
             return {
                 "candidates": [],
                 "error": (
-                    "Monthly model budget is spent, so no picks were generated. "
+                    f"{_REFUSED[verdict.trip]}, so no picks were generated. "
                     "Research from this run is still in state."
                 ),
             }
