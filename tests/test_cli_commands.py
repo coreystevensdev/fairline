@@ -467,6 +467,34 @@ async def test_backfill_players_replaces_a_season_rather_than_appending(
     assert "backfilled 2 player games" in capsys.readouterr().out
 
 
+async def test_a_night_game_prop_grades_against_the_backfilled_box_score(
+    use_factory, respx_mock
+):
+    from fairline.matchup import PLAYER_STATS_URL, grade_prop_picks
+    from fairline.sim import NFLVERSE_GAMES_URL
+
+    respx_mock.get(NFLVERSE_GAMES_URL).mock(
+        return_value=httpx.Response(200, text=_GAMES_CSV)
+    )
+    respx_mock.get(PLAYER_STATS_URL.format(season=2025)).mock(
+        return_value=httpx.Response(
+            200,
+            text="season,week,player_display_name,position,team,opponent_team,passing_yards\n"
+            "2025,10,Patrick Mahomes,QB,KC,LV,291\n",
+        )
+    )
+    await cli._backfill_players([2025])
+
+    pick = _prop_pick("p1", "evt-1", hours_out=0)
+    # 8:20 pm Eastern on November 9, the date nflverse gives this game
+    pick.commence_time = datetime(2025, 11, 10, 1, 20, tzinfo=timezone.utc)
+    async with use_factory() as session:
+        session.add(pick)
+        await session.commit()
+
+    assert await grade_prop_picks(use_factory) == {"graded": 1, "missed": 0}
+
+
 async def test_backfill_mlb_players_persists_what_the_client_returns(
     monkeypatch, use_factory, capsys
 ):

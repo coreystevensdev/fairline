@@ -197,22 +197,21 @@ async def _backfill_players(seasons: list[int]) -> None:
     from fairline.db.models import PlayerGame
     from fairline.db.session import get_session_factory
     from fairline.matchup import PLAYER_STATS_URL, parse_player_stats
-    from fairline.sim import NFLVERSE_GAMES_URL
+    from fairline.sim import NFLVERSE_GAMES_URL, parse_gameday
 
     async with httpx.AsyncClient(follow_redirects=True) as client:
         games_resp = await client.get(NFLVERSE_GAMES_URL, timeout=60.0)
         games_resp.raise_for_status()
         import csv as _csv
         import io as _io
-        from datetime import datetime as _dt
 
         date_lookup = {}
         for row in _csv.DictReader(_io.StringIO(games_resp.text)):
             try:
                 season, week = int(row["season"]), int(row["week"])
-                gameday = _dt.fromisoformat(row["gameday"])
             except (KeyError, TypeError, ValueError):
                 continue
+            gameday = parse_gameday(row)
             date_lookup[(row.get("home_team"), season, week)] = gameday
             date_lookup[(row.get("away_team"), season, week)] = gameday
 
