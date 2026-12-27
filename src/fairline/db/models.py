@@ -19,9 +19,22 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     # SHA-256 of the fl_ API key; the plaintext is shown once at issue and never stored
     api_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
-    stripe_customer_id: Mapped[str | None] = mapped_column(String(255))
     is_pro: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StripeSubscription(Base):
+    """One subscription, the user it pays for and the last status Stripe sent.
+
+    The checkout names the user and the subscription's own events carry the
+    status. Either can come first, so each is NULL until its event arrives.
+    """
+
+    __tablename__ = "stripe_subscriptions"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    status: Mapped[str | None] = mapped_column(String(50))
 
 
 class Pick(Base):
