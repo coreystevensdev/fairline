@@ -11,9 +11,12 @@ import httpx
 import respx
 
 from fairline.clients.odds_api import (
+    RETAIL_BOOKS,
+    SHARP_PRIORITY,
     _api_key,
     _parse_game,
     _parse_score,
+    fetch_event_props,
     fetch_odds,
     fetch_scores,
     fetch_sports,
@@ -111,6 +114,51 @@ async def test_fetch_nfl_odds_quota_exceeded_raises():
     async with httpx.AsyncClient() as client:
         with pytest.raises(httpx.HTTPStatusError):
             await fetch_odds(client, "americanfootball_nfl")
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda c: fetch_odds(c, "americanfootball_nfl"), id="odds"),
+        pytest.param(lambda c: fetch_scores(c, "americanfootball_nfl"), id="scores"),
+        pytest.param(lambda c: fetch_event_props(c, "americanfootball_nfl", "abc123"), id="props"),
+        pytest.param(fetch_sports, id="sports"),
+    ],
+)
+async def test_a_refused_request_never_repeats_the_key(call):
+    respx.get(url__startswith=_ODDS_BASE).mock(return_value=httpx.Response(401))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await call(client)
+    assert _FAKE_KEY not in str(exc.value)
+    assert "401" in str(exc.value)
+    # odds_agent reads the status off the response to name the failure
+    assert exc.value.response.status_code == 401
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "call,payload",
+    [
+        pytest.param(lambda c: fetch_odds(c, "americanfootball_nfl"), [_NFL_GAME_FIXTURE], id="odds"),
+        pytest.param(
+            lambda c: fetch_event_props(c, "americanfootball_nfl", "abc123"), _NFL_GAME_FIXTURE, id="props"
+        ),
+    ],
+)
+async def test_price_requests_name_every_book_the_code_reads(call, payload):
+    route = respx.get(url__startswith=_ODDS_BASE).mock(return_value=httpx.Response(200, json=payload))
+    async with httpx.AsyncClient() as client:
+        await call(client)
+    params = route.calls.last.request.url.params
+    books = params["bookmakers"].split(",")
+    assert set(books) == {*SHARP_PRIORITY, *RETAIL_BOOKS}
+    assert "pinnacle" in books
+    # an eleventh name would double what each request costs
+    assert len(books) <= 10
 
 
 @pytest.mark.asyncio

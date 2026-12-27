@@ -43,7 +43,7 @@ async def _settle(window_minutes: int, sport: str) -> None:
         games = await _fetch_odds_for(client, sport)
         summary = await settle_closing_lines(games, factory, window_minutes=window_minutes)
 
-        # prop closing lines cost one request per event; fetch only events
+        # prop closing lines cost requests for every event; fetch only events
         # that actually hold an unsettled prop pick inside the window
         cutoff = datetime.now(timezone.utc) + timedelta(minutes=window_minutes)
         async with factory() as session:
@@ -451,6 +451,9 @@ def _add_sport_arg(parser: argparse.ArgumentParser) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # httpx logs every address at INFO, and two of ours hold a secret: the odds
+    # key and the alert webhook's token
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="fairline")
     sub = parser.add_subparsers(dest="command", required=True)
     settle = sub.add_parser(
@@ -522,7 +525,7 @@ def main() -> None:
         "--max-events",
         type=int,
         default=5,
-        help="props cost one API request per event; this caps the spend per scan (default 5)",
+        help="props cost one API request per market per event; this caps the spend per scan (default 5)",
     )
     sub.add_parser("agents", help="per-agent leaderboard: record, avg CLV, units")
     sub.add_parser("angles", help="per-angle records over graded matchup picks")
@@ -569,7 +572,7 @@ def main() -> None:
     matchup.add_argument("--min-edge", type=float, default=0.03)
     matchup.add_argument(
         "--max-events", type=int, default=5,
-        help="props cost one API request per event; this caps the spend (default 5)",
+        help="props cost one API request per market per event; this caps the spend (default 5)",
     )
     trends = sub.add_parser("trends", help="SU/ATS/O-U record for a team from stored results")
     trends.add_argument("--team", required=True)

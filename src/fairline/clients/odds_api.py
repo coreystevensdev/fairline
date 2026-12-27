@@ -1,8 +1,9 @@
 """The Odds API client.
 
 Free tier: 500 requests/month. Each call to /sports/{sport}/odds/
-returns all in-season games with lines from every enabled bookmaker.
-One call per day per sport is sufficient for a daily picks run.
+returns all in-season games with lines from the books named below,
+and counts as three requests, one per market. One call per day per
+sport is sufficient for a daily picks run.
 
 Docs: https://the-odds-api.com/liveapi/guides/v4/
 """
@@ -28,9 +29,15 @@ SUPPORTED_SPORTS = {
     "icehockey_nhl",
 }
 
-# Pinnacle is the primary sharp-line reference. FanDuel/DraftKings as retail.
+# In the order odds_agent prefers them. Steam and trends trust only Pinnacle.
+SHARP_PRIORITY = ("pinnacle", "betonlineag", "mybookieag")
 SHARP_BOOKS = {"pinnacle"}
-RETAIL_BOOKS = {"fanduel", "draftkings", "betmgm", "caesars", "pointsbet"}
+# Caesars (williamhill_us) needs a paid plan.
+RETAIL_BOOKS = {"fanduel", "draftkings", "betmgm"}
+
+# Named because the API lists Pinnacle under its eu region and the others under
+# us. Up to ten names cost the same as one region.
+_BOOKMAKERS = ",".join([*SHARP_PRIORITY, *sorted(RETAIL_BOOKS)])
 
 
 def _api_key() -> str:
@@ -40,34 +47,39 @@ def _api_key() -> str:
     return key
 
 
+async def _get(client: httpx.AsyncClient, path: str, timeout: float = 30.0, **params) -> list | dict:
+    resp = await client.get(f"{_BASE}{path}", params={"apiKey": _api_key(), **params}, timeout=timeout)
+    if not resp.is_success:
+        # not raise_for_status: its message has the full address, and the key is in it
+        raise httpx.HTTPStatusError(
+            f"{resp.status_code} {resp.reason_phrase} for {resp.request.url.path}",
+            request=resp.request,
+            response=resp,
+        )
+    return resp.json()
+
+
 async def fetch_odds(
     client: httpx.AsyncClient,
     sport: str,
     markets: str = "h2h,spreads,totals",
-    regions: str = "us",
     odds_format: str = "american",
 ) -> list[GameSnapshot]:
-    """Fetch current odds for one sport from all enabled bookmakers.
+    """Fetch current odds for one sport from the sharp and retail books above.
 
     Returns an empty list when no games are scheduled (off-season).
     Raises httpx.HTTPStatusError on API errors (e.g., quota exceeded).
     """
     if sport not in SUPPORTED_SPORTS:
         raise ValueError(f"unsupported sport {sport!r}; supported: {sorted(SUPPORTED_SPORTS)}")
-    params = {
-        "apiKey": _api_key(),
-        "regions": regions,
-        "markets": markets,
-        "oddsFormat": odds_format,
-        "dateFormat": "iso",
-    }
-    resp = await client.get(
-        f"{_BASE}/sports/{sport}/odds/",
-        params=params,
-        timeout=httpx.Timeout(30.0),
+    raw: list[dict] = await _get(
+        client,
+        f"/sports/{sport}/odds/",
+        bookmakers=_BOOKMAKERS,
+        markets=markets,
+        oddsFormat=odds_format,
+        dateFormat="iso",
     )
-    resp.raise_for_status()
-    raw: list[dict] = resp.json()
     games = []
     for g in raw:
         parsed = _parse_game(g)
@@ -157,15 +169,8 @@ async def fetch_scores(
     """
     if sport not in SUPPORTED_SPORTS:
         raise ValueError(f"unsupported sport {sport!r}; supported: {sorted(SUPPORTED_SPORTS)}")
-    params = {"apiKey": _api_key(), "daysFrom": days_from, "dateFormat": "iso"}
-    resp = await client.get(
-        f"{_BASE}/sports/{sport}/scores/",
-        params=params,
-        timeout=httpx.Timeout(30.0),
-    )
-    resp.raise_for_status()
     scores = []
-    for raw in resp.json():
+    for raw in await _get(client, f"/sports/{sport}/scores/", daysFrom=days_from, dateFormat="iso"):
         parsed = _parse_score(raw)
         if parsed is not None:
             scores.append(parsed)
@@ -222,32 +227,21 @@ async def fetch_event_props(
     """Fetch player prop odds for one event.
 
     Props live on a per-event endpoint, so unlike the game odds fetch this
-    costs one request per event per call; callers budget accordingly.
+    costs one request per market for every event; callers budget accordingly.
     """
     if sport not in SUPPORTED_SPORTS:
         raise ValueError(f"unsupported sport {sport!r}; supported: {sorted(SUPPORTED_SPORTS)}")
-    params = {
-        "apiKey": _api_key(),
-        "regions": "us",
-        "markets": markets,
-        "oddsFormat": "american",
-        "dateFormat": "iso",
-    }
-    resp = await client.get(
-        f"{_BASE}/sports/{sport}/events/{event_id}/odds",
-        params=params,
-        timeout=httpx.Timeout(30.0),
+    raw = await _get(
+        client,
+        f"/sports/{sport}/events/{event_id}/odds",
+        bookmakers=_BOOKMAKERS,
+        markets=markets,
+        oddsFormat="american",
+        dateFormat="iso",
     )
-    resp.raise_for_status()
-    return _parse_game(resp.json())
+    return _parse_game(raw)
 
 
 async def fetch_sports(client: httpx.AsyncClient) -> list[dict]:
     """List all available sports (useful for health check and discovery)."""
-    resp = await client.get(
-        f"{_BASE}/sports/",
-        params={"apiKey": _api_key()},
-        timeout=httpx.Timeout(15.0),
-    )
-    resp.raise_for_status()
-    return resp.json()
+    return await _get(client, "/sports/", timeout=15.0)
