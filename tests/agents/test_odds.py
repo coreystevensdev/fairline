@@ -11,6 +11,7 @@ from datetime import datetime
 
 import httpx
 import pytest
+import respx
 
 from fairline.agents.odds import best_sharp_book, book_points, odds_agent, _derive_fair_line
 from fairline.state import (
@@ -132,6 +133,18 @@ class TestOddsAgentErrorClassification:
         assert "auth" in result["error"].lower()
         assert result["games"] == []
         assert result["fair_lines"] == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_the_api_key_reaches_neither_the_run_nor_the_log(self, monkeypatch, caplog):
+        monkeypatch.setenv("ODDS_API_KEY", "key-that-must-not-leak")
+        respx.get(url__startswith="https://api.the-odds-api.com").mock(return_value=httpx.Response(401))
+        async with httpx.AsyncClient() as client:
+            result = await odds_agent({"sport": "americanfootball_nfl"}, client)
+        assert "auth" in result["error"].lower()
+        # the error is stored with the run, and GET /api/runs/{id} returns it
+        assert "key-that-must-not-leak" not in result["error"]
+        assert "key-that-must-not-leak" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_quota_error_is_named(self, monkeypatch):

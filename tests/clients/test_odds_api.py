@@ -6,14 +6,19 @@ are made. ODDS_API_KEY is set to a fake value via monkeypatch.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 import httpx
 import respx
 
 from fairline.clients.odds_api import (
+    RETAIL_BOOKS,
+    SHARP_PRIORITY,
     _api_key,
     _parse_game,
     _parse_score,
+    fetch_event_props,
     fetch_odds,
     fetch_scores,
     fetch_sports,
@@ -111,6 +116,51 @@ async def test_fetch_nfl_odds_quota_exceeded_raises():
     async with httpx.AsyncClient() as client:
         with pytest.raises(httpx.HTTPStatusError):
             await fetch_odds(client, "americanfootball_nfl")
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda c: fetch_odds(c, "americanfootball_nfl"), id="odds"),
+        pytest.param(lambda c: fetch_scores(c, "americanfootball_nfl"), id="scores"),
+        pytest.param(lambda c: fetch_event_props(c, "americanfootball_nfl", "abc123"), id="props"),
+        pytest.param(fetch_sports, id="sports"),
+    ],
+)
+async def test_a_refused_request_never_repeats_the_key(call):
+    respx.get(url__startswith=_ODDS_BASE).mock(return_value=httpx.Response(401))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await call(client)
+    assert _FAKE_KEY not in str(exc.value)
+    assert "401" in str(exc.value)
+    # odds_agent reads the status off the response to name the failure
+    assert exc.value.response.status_code == 401
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "call,payload",
+    [
+        pytest.param(lambda c: fetch_odds(c, "americanfootball_nfl"), [_NFL_GAME_FIXTURE], id="odds"),
+        pytest.param(
+            lambda c: fetch_event_props(c, "americanfootball_nfl", "abc123"), _NFL_GAME_FIXTURE, id="props"
+        ),
+    ],
+)
+async def test_price_requests_name_every_book_the_code_reads(call, payload):
+    route = respx.get(url__startswith=_ODDS_BASE).mock(return_value=httpx.Response(200, json=payload))
+    async with httpx.AsyncClient() as client:
+        await call(client)
+    params = route.calls.last.request.url.params
+    books = params["bookmakers"].split(",")
+    assert set(books) == {*SHARP_PRIORITY, *RETAIL_BOOKS}
+    assert "pinnacle" in books
+    # an eleventh name would double what each request costs
+    assert len(books) <= 10
 
 
 @pytest.mark.asyncio
@@ -451,6 +501,13 @@ async def test_fetch_scores_drops_a_score_the_parser_refuses():
     assert (scores[0].home_score, scores[0].away_score) == (27, 20)
 
 
+def test_kickoffs_keep_the_utc_the_api_sends():
+    kickoff = datetime(2026, 1, 15, 20, tzinfo=timezone.utc)
+
+    assert _parse_game(_NFL_GAME_FIXTURE).commence_time == kickoff
+    assert _parse_score(_NFL_GAME_FIXTURE).commence_time == kickoff
+
+
 def test_a_game_with_an_unparseable_kickoff_is_skipped(caplog):
     import logging
 
@@ -466,7 +523,7 @@ def test_a_game_with_an_unparseable_kickoff_is_skipped(caplog):
 
     with caplog.at_level(logging.WARNING, logger="fairline.clients.odds_api"):
         # A string the parser rejects, and a non-string, which raises a
-        # different exception on .rstrip. Both have to be the same skip.
+        # different exception. Both have to be the same skip.
         assert _parse_game({**base, "commence_time": "not-a-timestamp"}) is None
         assert _parse_game({**base, "commence_time": 1731196800}) is None
 
@@ -514,7 +571,8 @@ def test_an_outcome_with_an_unusable_price_is_dropped_without_the_market(caplog)
     assert any("bad price/point" in r.message for r in caplog.records)
 
 
-def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores():
+@pytest.mark.parametrize("kickoff", ["whenever", 1731196800])
+def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores(kickoff):
     from fairline.clients.odds_api import _parse_score
 
     raw = {
@@ -522,7 +580,7 @@ def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores():
         "sport_key": "americanfootball_nfl",
         "home_team": "Kansas City Chiefs",
         "away_team": "Las Vegas Raiders",
-        "commence_time": "whenever",
+        "commence_time": kickoff,
         "completed": True,
         "scores": [
             {"name": "Kansas City Chiefs", "score": "27"},

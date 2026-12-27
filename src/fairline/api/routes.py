@@ -100,8 +100,8 @@ def _registry_factory():
         return None
 
 
-# Stripe event ids we have already applied (per-instance; a redelivery or an
-# out-of-order created/deleted pair would otherwise flip is_pro incorrectly).
+# Stripe event ids we have already applied (per-instance; an old "created"
+# redelivered after a "deleted" would otherwise turn is_pro back on).
 # Last remaining in-process registry; a DB table is the production answer.
 _processed_stripe_events: set[str] = set()
 
@@ -201,7 +201,7 @@ async def get_run(run_id: str, user: Principal = Depends(require_user)):
             candidates=candidates,
             approved_picks=approved,
             trail=pick_trail(state.values.get("pick_messages") or []),
-            error=state.values.get("error"),
+            error=run["error"],
         )
     except Exception as exc:
         logger.warning("get_run: could not fetch graph state for run_id=%s: %s", run_id, exc)
@@ -235,6 +235,12 @@ async def approve_picks(run_id: str, req: ApprovePicksRequest, user: Principal =
     from langgraph.types import Command
 
     try:
+        if not (await graph.aget_state(config)).interrupts:
+            # LangGraph would start over from the top: new odds, new Claude
+            # calls, and this approval dropped
+            gone = "This run's picks are gone, most likely because the server restarted. Start a new run."
+            await update_run(registry, run_id, "error", error=gone)
+            raise HTTPException(status_code=410, detail=gone)
         result = await graph.ainvoke(
             Command(resume=req.approved_pick_ids),
             config=config,
@@ -242,6 +248,8 @@ async def approve_picks(run_id: str, req: ApprovePicksRequest, user: Principal =
         await update_run(registry, run_id, "complete")
         approved = [p.model_dump() if hasattr(p, "model_dump") else p for p in (result.get("approved_picks") or [])]
         return RunStatusResponse(run_id=run_id, status="complete", approved_picks=approved)
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("approve_picks: resume failed for run_id=%s", run_id)
         await update_run(registry, run_id, "error", error="Approval failed. See server logs.")
@@ -390,7 +398,9 @@ async def stripe_webhook(request: Request, stripe_signature: str = Header(None))
     if not webhook_secret:
         raise HTTPException(status_code=500, detail="Webhook secret not configured")
     try:
-        event = stripe.Webhook.construct_event(payload, stripe_signature, webhook_secret)
+        event = stripe.Webhook.construct_event(
+            payload, stripe_signature, webhook_secret
+        ).to_dict()
     except (ValueError, stripe.error.SignatureVerificationError):
         # ValueError covers a missing or malformed Stripe-Signature header
         raise HTTPException(status_code=400, detail="Invalid signature")
@@ -399,13 +409,17 @@ async def stripe_webhook(request: Request, stripe_signature: str = Header(None))
     if event_id and event_id in _processed_stripe_events:
         return {"received": True, "duplicate": True}
 
-    customer_id: str | None = None
+    obj = event["data"]["object"]
+    customer_id = obj.get("customer")
+    is_payer = User.stripe_customer_id == customer_id
     is_pro_grant: bool | None = None
-    if event["type"] == "customer.subscription.created":
-        customer_id = event.get("data", {}).get("object", {}).get("customer")
+    if event["type"] == "checkout.session.completed" and obj.get("mode") == "subscription":
+        # the one event that names our user; the rest know only Stripe's customer
+        is_payer = User.id == obj.get("client_reference_id")
+        is_pro_grant = True
+    elif event["type"] == "customer.subscription.created":
         is_pro_grant = True
     elif event["type"] == "customer.subscription.deleted":
-        customer_id = event.get("data", {}).get("object", {}).get("customer")
         is_pro_grant = False
 
     if customer_id and is_pro_grant is not None:
@@ -415,11 +429,10 @@ async def stripe_webhook(request: Request, stripe_signature: str = Header(None))
             logger.error("stripe: no database available for customer=%r", customer_id)
             raise HTTPException(status_code=503, detail="Database unavailable")
         async with factory() as session:
-            result = await session.execute(
-                select(User).where(User.stripe_customer_id == customer_id)
-            )
+            result = await session.execute(select(User).where(is_payer))
             user = result.scalar_one_or_none()
             if user:
+                user.stripe_customer_id = customer_id
                 user.is_pro = is_pro_grant
                 await session.commit()
             else:

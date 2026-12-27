@@ -20,7 +20,7 @@ import logging
 
 import httpx
 
-from fairline.clients.odds_api import fetch_odds
+from fairline.clients.odds_api import SHARP_PRIORITY, fetch_odds
 from fairline.state import (
     FairLine,
     GameSnapshot,
@@ -31,14 +31,11 @@ from fairline.state import (
 
 logger = logging.getLogger(__name__)
 
-# In order. No fallback past these three: best_sharp_book returns None and
-# odds_agent drops the game.
-_SHARP_PRIORITY = ["pinnacle", "betonlineag", "mybookieag"]
-
 
 def best_sharp_book(game: GameSnapshot) -> str | None:
+    """None when the game has none of the three, and odds_agent drops it."""
     book_keys = {bm.key for bm in game.bookmakers}
-    for key in _SHARP_PRIORITY:
+    for key in SHARP_PRIORITY:
         if key in book_keys:
             return key
     return None

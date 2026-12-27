@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
-[![810 tests](https://img.shields.io/badge/tests-810-brightgreen)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
+[![837 tests](https://img.shields.io/badge/tests-837-brightgreen)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
 
 Fairline is a research tool for sports betting prices. An AI agent looks for odds that seem mispriced, code checks the agent's work, and a person approves every pick.
 
@@ -35,7 +35,7 @@ A person then approves or declines them. Approved picks are saved last, by the s
 | Check | Result | What it tells you |
 | --- | --- | --- |
 | Math cases | 18 of 18 pass | The math for the fee and the closing price matches worked examples. The other ten test a copied formula or sample picks, so they prove less |
-| Automated tests | 810 pass | The code, including the rules that send picks back, does what it should |
+| Automated tests | 837 pass | The code, including the rules that send picks back, does what it should |
 | Quality of the picks | Not measured | There is no evidence yet that the agent's picks win |
 
 ## Architecture
@@ -94,7 +94,7 @@ CI requires 100% statement and branch coverage.
 - Nothing here shows that the agent's picks win. The demo replays one recorded run on sample data.
 - The code check confirms that each price and percentage appears somewhere in the data, not that it belongs to that game. It can't judge the agent's reasoning.
 - Runs waiting for approval and the spending total are held in memory. A restart drops the runs and sets the total back to zero.
-- Pinnacle is its first choice for a reference price, but live requests only ask for US sportsbooks, so they would use BetOnline or MyBookie.
+- Its first choice for a reference price is Pinnacle, which the odds service reads from a public website, so that price can run late.
 
 [The full list](docs/readme-engineering-reference.md#known-limitations) has more, and [known-limitations.md](docs/known-limitations.md) covers each sport's data.
 
