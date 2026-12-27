@@ -135,9 +135,12 @@ async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: 
                 print(line)
                 if webhook_url:
                     try:
-                        await client.post(webhook_url, json={"text": line}, timeout=10.0)
+                        resp = await client.post(webhook_url, json={"text": line}, timeout=10.0)
+                        if not resp.is_success:
+                            # not raise_for_status: its message repeats the address, token and all
+                            logger.warning("webhook refused the alert: %d", resp.status_code)
                     except httpx.HTTPError as exc:
-                        logging.getLogger(__name__).warning("webhook post failed: %s", exc)
+                        logger.warning("webhook post failed: %s", exc)
             if once:
                 return
             await asyncio.sleep(interval_seconds)
