@@ -44,14 +44,14 @@ flowchart TD
 
 | Source | Purpose | Access |
 |---|---|---|
-| Sharp book (via The Odds API) | Sharp-line reference; no-vig fair probability | `ODDS_API_KEY` |
+| Pinnacle, then BetOnline, then MyBookie (via The Odds API) | Sharp-line reference; no-vig fair probability | `ODDS_API_KEY` |
 | FanDuel / DraftKings / BetMGM | Retail price comparison; line shopping | Same key |
 | BALLDONTLIE | Team season stats (all 4 sports); player season stats (NFL/MLB only) | `BALLDONTLIE_API_KEY` |
 | pybaseball | Per-game MLB batter stats for the matchup splits engine; scrapes Baseball Reference, Baseball Savant, and FanGraphs directly | None (unofficial, unauthenticated) |
 | NHL official API | Per-game NHL skater stats (schedule + boxscore) for the matchup splits engine | None (official, unauthenticated) |
 | nba_api (stats.nba.com) | Per-game NBA player stats (bulk `LeagueGameLog`) for the matchup splits engine | None (unofficial, unauthenticated); stats.nba.com blocks most cloud/datacenter IPs, see below |
 | Anthropic Claude | Pick generation: tool use with `tool_choice` auto and strict tool schemas | `ANTHROPIC_API_KEY` |
-| Stripe | Subscription lifecycle webhooks, which set `is_pro` (see Known Limitations) | `STRIPE_WEBHOOK_SECRET` |
+| Stripe | Checkout and subscription webhooks, which set `is_pro` (see Known Limitations) | `STRIPE_WEBHOOK_SECRET` |
 
 ---
 
@@ -72,7 +72,7 @@ Only the pick step. Odds, weather, injuries, stats, trends and the sim are a fix
 | API | FastAPI | Async lifespan manages shared httpx client and graph instance |
 | Auth | Bearer API keys, SHA-256 at rest | Identity derives from the key server-side, so ownership checks compare against a real principal instead of a caller-supplied user_id; no external auth dependency |
 | Database | PostgreSQL + SQLAlchemy | Pick history, run status and CLV tracking. LangGraph checkpoints are not stored here |
-| Payments | Stripe webhooks | Subscription lifecycle via `customer.subscription.created/deleted` events |
+| Payments | Stripe webhooks | `checkout.session.completed` ties the Stripe customer to the user who paid, so a later `customer.subscription.deleted` can find them |
 | Spend guard | `rolling-cost-cap` | The model call is the only metered cost here. The cap gets asked what a call could cost before it is made, so a scheduled run that loses its exit condition stops at the budget rather than past it |
 | Testing | pytest + respx | respx mocks at the httpx transport layer; no network calls in CI |
 | Observability | LangSmith | Traces each graph run at node level; HITL pause and resume appear as two linked traces (`picks/...` then `approve/...`), making the two-phase architecture visible without reading code |
@@ -165,7 +165,7 @@ The same top-down method applies per player: devig the sharp book's Over/Under p
 python -m fairline props --sport americanfootball_nfl --min-edge 0.03 --max-events 5
 ```
 
-Props cost one API request per event per scan, unlike game odds where one request covers the whole slate; `--max-events` caps the spend.
+Props cost one API request per market for every event scanned, unlike game odds where one call covers the whole slate; `--max-events` caps the spend.
 
 ### The matchup agent
 
@@ -273,7 +273,7 @@ Each cycle stores Pinnacle and retail prices for games kicking off within the wi
 STEAM Kansas City Chiefs (spreads) -110 -> -125 point -2.5 -> -3 KEY in 6m via pinnacle
 ```
 
-Use `--once` under cron. Every poll costs one Odds API request per league; the quota math lives in Running a season.
+Use `--once` under cron. Every poll costs three Odds API requests per league, one for each market; the quota math lives in Running a season.
 
 Steam events also become pick candidates: the watcher scans the same cycle's retail prices for books still at least 2 points of implied probability behind the new sharp number and queues them as pending candidates with the edge math attached. Retail prices count only at the point the sharp book moved to, so a book still dealing the old number is not flagged: valuing that half point needs a push model the steam path does not have. The queue is shared with the matchup agent (candidates carry a `source`); review and approve:
 
@@ -367,7 +367,7 @@ The pages raise a sample-data banner for as long as those rows are present, with
 
 ## Running a season
 
-The track record only accumulates while the jobs run. Everything is a CLI subcommand designed for cron: `watch` exits when no games are near, `settle` and `grade` are idempotent, and `backfill-nfl` merges by game id. One-time setup, then the crontab below:
+The track record only accumulates while the jobs run. Everything is a CLI subcommand designed for cron: `watch` exits when no games are near, `settle` and `grade` are idempotent, and `backfill-nfl` merges by game id. The player backfills replace the games they load, so a second run leaves one copy of each. One-time setup, then the crontab below:
 
 ```bash
 python -m fairline backfill-nfl --seasons 2023 2024 2025
@@ -389,7 +389,7 @@ python -m fairline backfill-nfl --seasons 2023 2024 2025
 0 12 * * 2            python -m fairline backfill-nfl --seasons 2025
 ```
 
-Estimated request usage at this polling cadence: watch runs 78 cycles a day at 4 requests each (about 9,400/month), settle adds about 3,100/month, grade about 250/month. Roughly 12,700 requests/month total, which fits The Odds API's 20K paid tier (about $30/month) with headroom and does not fit the free tier. A free-tier plan exists but is NFL-only and manual: `grade` daily and `settle` around Sunday, Monday, and Thursday kickoffs, no `watch`, about 250 requests/month.
+The Odds API counts one request per market, and each odds call here asks for three. With all four leagues in season, `watch` runs 78 cycles a day and uses about 28,000 requests a month, `settle` about 9,400 and `grade` about 500. Roughly 38,000 in total, which needs the 100K paid tier. The free tier's 500 stretches to the NFL alone, by hand: `grade` daily and about 30 `settle` runs a week around Sunday, Monday, and Thursday kickoffs, with no `watch`.
 
 Picks runs stay human-triggered by design: cron can start a run (`POST /api/runs`), but candidates wait at the HITL checkpoint until someone approves them, so scheduling run creation only makes sense if the reviewer shows up.
 
@@ -429,8 +429,8 @@ python -m eval --out eval/report.json
 
 1. **Off-season returns empty.** The Odds API returns no NFL games May through July. The `/api/runs` endpoint returns an empty `candidates` list rather than an error, which is correct but may confuse first-time callers.
 2. **Closing line is a near-kickoff snapshot, not the true close.** The free Odds API tier has no historical endpoint, so `python -m fairline settle` records whatever the sharp book shows when it runs. If the job does not run inside its window before kickoff, `clv` stays `null` for those picks; there is no backfill. Line movement in the final seconds before kickoff is also invisible to a snapshot taken minutes earlier.
-3. **MemorySaver everywhere, including production.** Run status and ownership live in the `runs` table and survive restarts. Graph state, meaning candidates awaiting approval, does not: `api/main.py` passes no checkpointer, so `graph.py` falls through to `MemorySaver` in every environment. `langgraph-checkpoint-postgres` is not a dependency, so `PostgresSaver` cannot currently be imported at all. The same checkpointer holds the pick loop's transcript, so a restart mid-loop loses the conversation as well as the pending approval. Wiring it in is a one-line change in the caller plus that dependency.
-4. **A Pro subscription grants `is_pro` and nothing reads it.** The Stripe webhook verifies the signature and is idempotent on event id, and it sets the flag on the user row whose `stripe_customer_id` matches. Nothing fills that column yet, so no row matches, and no route or agent checks the flag either. The Pro tier gates nothing today.
+3. **MemorySaver everywhere, including production.** Run status and ownership live in the `runs` table and survive restarts. Graph state, meaning candidates awaiting approval, does not: `api/main.py` passes no checkpointer, so `graph.py` falls through to `MemorySaver` in every environment. `langgraph-checkpoint-postgres` is not a dependency, so `PostgresSaver` cannot currently be imported at all. The same checkpointer holds the pick loop's transcript, so a restart mid-loop loses the conversation as well as the pending approval. Approving a run whose pause is gone answers 410 and marks the run failed, since LangGraph would otherwise start it over. Wiring it in is a one-line change in the caller plus that dependency.
+4. **A Pro subscription grants `is_pro` and nothing reads it.** No route or agent checks the flag, so the Pro tier gates nothing today. The webhook learns who paid from the checkout's `client_reference_id`, which means a payment link has to end in `?client_reference_id=<user_id>`, and nothing builds that link yet. Pro starts when the checkout completes, and with a delayed payment method that is before the money arrives. Stripe does not promise an order, so a cancellation that lands before its checkout matches nobody and Pro stays on. The event ids already applied live in memory, so one redelivered after a restart is applied again.
 5. **The spend cap's ledger is in-process, so N replicas can spend N times the budget.** `generation_cap` is a module-level `CostCap` holding its history in memory. One container is one budget; two containers are two. Nothing persists it across restarts either, so a crash loop resets the month's spend to zero. The absolute per-call ceiling is what actually bounds the damage in those cases.
 6. **The pre-call estimate counts four characters per token.** It now prices the whole request, tool definitions and the growing transcript included, on every turn of the loop. Asking the API to count tokens properly costs a request of its own, on the path whose whole job is to avoid unnecessary requests. The estimate also assumes the model fills `max_tokens` when a typical answer uses about a quarter of that, so it reads high by design. That gap is why the rolling-median multiplier is 8 and not the 3 used elsewhere: measured on a real slate, a worst-case estimate judged against a median of real completions looks like a 4.5x anomaly every time, and at 3 the agent refuses from its sixth run on with nothing in the logs to explain why. The rates are also one model's list price, hardcoded in `cost.py`, and nothing tells the cap which model answered, so a `CLAUDE_MODEL` override is metered at the wrong rate in both the estimate and the ledger.
 
@@ -439,7 +439,7 @@ python -m eval --out eval/report.json
 8. **There is no evidence yet that the loop picks better than the single call it replaced.** Production runs no model and the record page is seeded, so no graded pick came out of the loop. The recorded run shows the loop completing, nothing about whether its picks are better. Closing line value over real runs would settle it, and that data does not exist yet.
 9. **The figure check traces percentages and signed American prices, nothing else.** The submit check matches each percentage and each three-digit-or-longer signed price in a rationale and its risk flags against the brief and the tool results. Records, rest days, times and every directional or narrative claim pass untraced. An earlier recording read Pinnacle's +125 to +115 move on Buffalo both ways in one pick, which is why `line_history` now says in words which way each line moved. The one after it had a first draft saying the Chiefs "shortened from -140 to -130" where `line_history` had printed a longer price. Its accepted pick read the `without_injuries` scenario, Kansas City falling from 56.4% to 54.8% with every injury removed, as "mildly supportive of the Bills side". The injuries were worth 1.6 pp to Kansas City, and that misread is why `simulate` now names the side each input favors. The three recordings since get both directions right: each Buffalo pick credits the line move toward Buffalo and counts the injuries as 1.6 pp to Kansas City. These three recordings do not establish that the validator detects directional errors. All three also carry a wrong reason built from real numbers, which a figure check can't see. The first said Buffalo's confidence was capped at medium because "the sharp-only edge is +3.5%", but the cap follows the lower of the two edges, and that's the blended +3.1%. Both are between 3% and 5%, so the label held and only the reason was wrong. The second credited Kansas City's 2.9 pp rest edge correctly, then said that edge was "already baked into the sharp line but FanDuel has not fully priced it in". A book that had missed an edge for Kansas City would price Buffalo shorter than the sharp line does. FanDuel's +140 prices Buffalo longer, and that gap is the pick's edge. The committed one gets Buffalo's cap right, then calls Dallas's edge "a pure model vs. retail-market discrepancy". The sharp line alone has Dallas at 46.8% against DraftKings' implied 42.6%. That's 4.2 of the 6.9 points of edge, and the sim adds the other 2.7. The check can't do arithmetic either. Three recordings in a row had their first submit refused for citing +10.9 pp, Dallas's sim 57.7% minus the sharp 46.8%, because no tool printed the difference. `price_check` now prints the sim's gap from the sharp line, worked from the two rounded figures so it matches the subtraction a model does. The committed recording cites +10.9 pp in a first submit that was accepted. This observation is based on one run. The previous recording's refusal also listed 0.1pp, from "move the needle even 0.1pp". The scenarios had printed +0.0 pp, so the claim was true, but 0.1 appears nowhere in the brief or the tool results, and a bound like that is still refused. Each refusal costs a model turn. A figure traces if it appears anywhere in the brief or a tool result, for any game, and a percentage's sign is not compared.
 
-10. **Live runs would not see Pinnacle.** `best_sharp_book` tries Pinnacle first, but The Odds API lists it only in its `eu` region and `fetch_odds` asks for `us`. A live run would take its reference price from BetOnline or MyBookie. The sample slate includes Pinnacle, so the demo does not show this.
+10. **Pinnacle's price can run late.** The Odds API reads it from Pinnacle's public website and warns of a delay. `best_sharp_book` prefers it anyway, and steam detection trusts no other book, so a move can show up after a retail book has already followed it. Nothing here measures how late it runs.
 
 Another 31 are written up in [docs/known-limitations.md](known-limitations.md),
 mostly per-sport data-source caveats. They are real and they are listed; they just

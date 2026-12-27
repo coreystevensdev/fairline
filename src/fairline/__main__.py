@@ -43,7 +43,7 @@ async def _settle(window_minutes: int, sport: str) -> None:
         games = await _fetch_odds_for(client, sport)
         summary = await settle_closing_lines(games, factory, window_minutes=window_minutes)
 
-        # prop closing lines cost one request per event; fetch only events
+        # prop closing lines cost requests for every event; fetch only events
         # that actually hold an unsettled prop pick inside the window
         cutoff = datetime.now(timezone.utc) + timedelta(minutes=window_minutes)
         async with factory() as session:
@@ -220,15 +220,33 @@ async def _backfill_players(seasons: list[int]) -> None:
         print(f"backfilled {total} player games")
 
 
+async def _store_player_games(factory, rows) -> None:
+    """Save games in place of any copy an earlier run left. These tables have no
+    unique key, and a second copy would turn "last 10 games" into the last five."""
+    from sqlalchemy import delete
+
+    if not rows:
+        return
+    table = type(rows[0])
+    # Teams and dates match separately, so a loader that returns a date has to
+    # return every game its teams played that day. All three do.
+    async with factory() as session:
+        await session.execute(
+            delete(table).where(
+                table.team.in_({r.team for r in rows}),
+                table.game_date.in_({r.game_date for r in rows}),
+            )
+        )
+        session.add_all(rows)
+        await session.commit()
+
+
 async def _backfill_mlb_players(start_date: str, end_date: str) -> None:
     from fairline.db.session import get_session_factory
     from fairline.mlb_stats import fetch_mlb_batter_games
 
     rows = await fetch_mlb_batter_games(start_date, end_date)
-    factory = get_session_factory()
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(get_session_factory(), rows)
     print(f"backfilled {len(rows)} MLB batter games from {start_date} to {end_date}")
 
 
@@ -239,9 +257,7 @@ async def _backfill_nhl_players(team: str, season: str) -> None:
     factory = get_session_factory()
     async with httpx.AsyncClient() as client:
         rows = await fetch_nhl_skater_games(client, team, season)
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(factory, rows)
     print(f"backfilled {len(rows)} NHL skater games for {team} season {season}")
 
 
@@ -250,10 +266,7 @@ async def _backfill_nba_players(season: str, proxy: str | None) -> None:
     from fairline.nba_stats import fetch_nba_player_games
 
     rows = await fetch_nba_player_games(season, proxy=proxy)
-    factory = get_session_factory()
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(get_session_factory(), rows)
     print(f"backfilled {len(rows)} NBA player games for season {season}")
 
 
@@ -445,12 +458,15 @@ def _add_sport_arg(parser: argparse.ArgumentParser) -> None:
         "--sport",
         choices=SPORT_CHOICES + ["all"],
         default="americanfootball_nfl",
-        help="league to operate on; 'all' costs one API request per league",
+        help="league to operate on; 'all' costs four times as much as one",
     )
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # httpx logs every address at INFO, and two of ours hold a secret: the odds
+    # key and the alert webhook's token
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="fairline")
     sub = parser.add_subparsers(dest="command", required=True)
     settle = sub.add_parser(
@@ -496,7 +512,7 @@ def main() -> None:
         "--interval-seconds",
         type=int,
         default=120,
-        help="seconds between polls; each poll costs one API request per league (default 120)",
+        help="seconds between polls; each poll costs three API requests per league (default 120)",
     )
     watch.add_argument(
         "--window-hours",
@@ -522,7 +538,7 @@ def main() -> None:
         "--max-events",
         type=int,
         default=5,
-        help="props cost one API request per event; this caps the spend per scan (default 5)",
+        help="props cost one API request per market per event; this caps the spend per scan (default 5)",
     )
     sub.add_parser("agents", help="per-agent leaderboard: record, avg CLV, units")
     sub.add_parser("angles", help="per-angle records over graded matchup picks")
@@ -569,7 +585,7 @@ def main() -> None:
     matchup.add_argument("--min-edge", type=float, default=0.03)
     matchup.add_argument(
         "--max-events", type=int, default=5,
-        help="props cost one API request per event; this caps the spend (default 5)",
+        help="props cost one API request per market per event; this caps the spend (default 5)",
     )
     trends = sub.add_parser("trends", help="SU/ATS/O-U record for a team from stored results")
     trends.add_argument("--team", required=True)

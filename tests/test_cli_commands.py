@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import fairline.__main__ as cli
-from fairline.db.models import Base
+from fairline.db.models import Base, MlbPlayerGame, NbaPlayerGame, NhlPlayerGame
 from fairline.state import GameSnapshot
 
 NOW = datetime(2026, 1, 15, 20, 0, tzinfo=timezone.utc)
@@ -448,8 +448,6 @@ async def test_backfill_players_replaces_a_season_rather_than_appending(
 async def test_backfill_mlb_players_persists_what_the_client_returns(
     monkeypatch, use_factory, capsys
 ):
-    from fairline.db.models import MlbPlayerGame
-
     rows = [
         MlbPlayerGame(
             season=2024,
@@ -482,8 +480,6 @@ async def test_backfill_mlb_players_persists_what_the_client_returns(
 async def test_backfill_nhl_players_persists_what_the_client_returns(
     monkeypatch, use_factory, capsys
 ):
-    from fairline.db.models import NhlPlayerGame
-
     rows = [
         NhlPlayerGame(
             season="20252026",
@@ -510,6 +506,71 @@ async def test_backfill_nhl_players_persists_what_the_client_returns(
         "backfilled 1 NHL skater games for EDM season 20252026"
         in capsys.readouterr().out
     )
+
+
+PLAYER_BACKFILLS = [
+    pytest.param(
+        "fairline.mlb_stats.fetch_mlb_batter_games",
+        lambda: cli._backfill_mlb_players("2025-12-01", "2025-12-01"),
+        MlbPlayerGame,
+        {"day_night": "day"},
+        id="mlb",
+    ),
+    pytest.param(
+        "fairline.nhl_stats.fetch_nhl_skater_games",
+        lambda: cli._backfill_nhl_players("EDM", "20252026"),
+        NhlPlayerGame,
+        {},
+        id="nhl",
+    ),
+    pytest.param(
+        "fairline.nba_stats.fetch_nba_player_games",
+        lambda: cli._backfill_nba_players("2025-26", None),
+        NbaPlayerGame,
+        {},
+        id="nba",
+    ),
+]
+
+
+@pytest.mark.parametrize("fetch,load,table,extra", PLAYER_BACKFILLS)
+async def test_loading_games_again_replaces_only_those_games(
+    monkeypatch, use_factory, fetch, load, table, extra
+):
+    def game(team, day):
+        return table(
+            season=2025,
+            game_date=datetime(2025, 12, day, tzinfo=timezone.utc),
+            player="Sam Carter",
+            team=team,
+            opponent="CGY",
+            is_home=True,
+            **extra,
+        )
+
+    async with use_factory() as session:
+        session.add_all([game("EDM", 2), game("SEA", 1)])
+        await session.commit()
+
+    for _ in range(2):
+        monkeypatch.setattr(fetch, _async_returning([game("EDM", 1)]))
+        await load()
+
+    async with use_factory() as session:
+        stored = (await session.execute(select(table.team, table.game_date))).all()
+    # "last 10" is the newest ten rows, so a second copy of each game makes it five
+    assert sorted((team, day.day) for team, day in stored) == [("EDM", 1), ("EDM", 2), ("SEA", 1)]
+
+
+@pytest.mark.parametrize("fetch,load,table,extra", PLAYER_BACKFILLS)
+async def test_a_backfill_that_finds_no_games_is_not_an_error(
+    monkeypatch, use_factory, capsys, fetch, load, table, extra
+):
+    monkeypatch.setattr(fetch, _async_returning([]))
+
+    await load()
+
+    assert "backfilled 0 " in capsys.readouterr().out
 
 
 async def test_angles_reports_nothing_before_any_pick_is_graded(
@@ -726,6 +787,35 @@ async def test_settle_passes_the_fetched_snapshots_to_the_prop_settler(
     # between them costs a request and settles nothing.
     assert [s.game_id for s in received] == ["evt-soon"]
     assert "props_settled=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "command,said",
+    [
+        pytest.param(lambda: cli._watch(120, 3.0, True, "americanfootball_nfl"), "games=1", id="watch"),
+        pytest.param(lambda: cli._props("americanfootball_nfl", "player_pass_yds", 0.03, 5), "events=1", id="props"),
+        pytest.param(lambda: cli._matchup("americanfootball_nfl", "player_pass_yds", 0.03, 5), "events=1", id="matchup"),
+    ],
+)
+async def test_kickoff_is_read_from_a_real_reply(monkeypatch, use_factory, capsys, respx_mock, command, said):
+    """The other tests build their games by hand, time zone included. The client
+    used to drop it, so all three commands crashed on the first real game."""
+    monkeypatch.setenv("ODDS_API_KEY", "test-key")
+    kickoff = datetime.now(timezone.utc) + timedelta(hours=2)
+    game = {
+        "id": "g1",
+        "sport_key": "americanfootball_nfl",
+        "home_team": "Kansas City Chiefs",
+        "away_team": "Las Vegas Raiders",
+        "commence_time": kickoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bookmakers": [],
+    }
+    respx_mock.get(path__regex="/odds/$").respond(json=[game])
+    respx_mock.get(path__regex="/events/g1/odds$").mock(return_value=httpx.Response(200, json=game))
+
+    await command()
+
+    assert said in capsys.readouterr().out
 
 
 async def test_props_with_nothing_upcoming_says_so(monkeypatch, capsys):

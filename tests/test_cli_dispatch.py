@@ -9,7 +9,11 @@ string-only commands are the dangerous ones: swapping --start and --end, or
 
 from __future__ import annotations
 
+import logging
+
+import httpx
 import pytest
+import respx
 
 import fairline.__main__ as cli
 
@@ -73,6 +77,25 @@ def test_each_subcommand_reaches_its_own_function(monkeypatch, argv, fn, expecte
     cli.main()
 
     assert seen == [expected]
+
+
+@respx.mock
+def test_a_command_never_logs_the_odds_key(monkeypatch, caplog):
+    """httpx logs every address it calls at INFO, and the odds key is in the address."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("ODDS_API_KEY", "key-that-must-not-leak")
+    respx.get(url__startswith="https://api.the-odds-api.com").mock(return_value=httpx.Response(200, json=[]))
+
+    async def fetch_once():
+        async with httpx.AsyncClient() as client:
+            await cli._fetch_odds_for(client, "americanfootball_nfl")
+
+    monkeypatch.setattr(cli, "_agents", fetch_once)
+    monkeypatch.setattr("sys.argv", ["fairline", "agents"])
+    cli.main()
+
+    assert respx.calls.call_count == 1
+    assert "key-that-must-not-leak" not in caplog.text
 
 
 def test_every_subcommand_is_covered_by_the_table():
