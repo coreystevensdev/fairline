@@ -445,7 +445,7 @@ def _add_sport_arg(parser: argparse.ArgumentParser) -> None:
         "--sport",
         choices=SPORT_CHOICES + ["all"],
         default="americanfootball_nfl",
-        help="league to operate on; 'all' costs one API request per league",
+        help="league to operate on; 'all' costs four times as much as one",
     )
 
 
@@ -499,7 +499,7 @@ def main() -> None:
         "--interval-seconds",
         type=int,
         default=120,
-        help="seconds between polls; each poll costs one API request per league (default 120)",
+        help="seconds between polls; each poll costs three API requests per league (default 120)",
     )
     watch.add_argument(
         "--window-hours",
