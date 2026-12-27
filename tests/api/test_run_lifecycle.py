@@ -3,8 +3,9 @@
 These three endpoints were the last uncovered block in api/routes.py, because
 each one calls into the compiled LangGraph and the existing tests stop at the
 ownership check before any graph interaction. A fake graph object is enough:
-start_run needs ainvoke, get_run needs aget_state, approve_picks needs ainvoke
-with a Command.
+start_run needs ainvoke, get_run needs aget_state, approve_picks needs both.
+The two tests about a real pause use a real graph, since a fake would claim to
+be paused whether or not LangGraph agrees.
 
 The branches that matter here are the failure ones. A graph that raises has to
 leave the registry in a state the UI can poll, and the message it leaves has to
@@ -14,16 +15,18 @@ entitled to a stack trace.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from langgraph.errors import GraphInterrupt
 
 import fairline.api.main  # noqa: F401 -- defines get_graph before routes imports it
 import fairline.db.session as db_session
-from fairline import runs
+from fairline import demo, runs
 from fairline.api import routes
 from fairline.agents.pick_tools import pick_trail
 from fairline.api.auth import Principal
+from fairline.graph import build_graph
 
 from tests.agents.test_pick_tools import PRICED, _state
 
@@ -44,6 +47,7 @@ def memory_registry(monkeypatch):
 class _State:
     def __init__(self, values):
         self.values = values
+        self.interrupts = ("waiting for review",)
 
 
 class FakeGraph:
@@ -63,8 +67,8 @@ class FakeGraph:
         return self._result
 
     async def aget_state(self, config):
-        if self._raises is not None:
-            raise self._raises
+        if isinstance(self._state, Exception):
+            raise self._state
         return _State(self._state or {})
 
 
@@ -223,7 +227,7 @@ class TestGetRun:
         can be gone. Losing it should degrade the response, not fail it."""
         await runs.create_run(None, "r1", "alice")
         await runs.update_run(None, "r1", "error", error="odds api returned 429")
-        _use(monkeypatch, FakeGraph(raises=RuntimeError("checkpointer is gone")))
+        _use(monkeypatch, FakeGraph(state=RuntimeError("checkpointer is gone")))
 
         resp = await routes.get_run("r1", user=ALICE)
 
@@ -231,6 +235,15 @@ class TestGetRun:
         assert resp.error == "odds api returned 429"
         assert resp.candidates == []
         assert resp.trail == []
+
+    async def test_a_crash_the_graph_never_recorded_still_has_its_reason(self, monkeypatch):
+        await runs.create_run(None, "r1", "alice")
+        await runs.update_run(None, "r1", "error", error="Run failed. See server logs.")
+        _use(monkeypatch, FakeGraph(state={"error": None}))
+
+        resp = await routes.get_run("r1", user=ALICE)
+
+        assert resp.error == "Run failed. See server logs."
 
 
 class TestApprovePicks:
@@ -251,6 +264,37 @@ class TestApprovePicks:
         payload, _config = graph.invocations[0]
         assert isinstance(payload, Command)
         assert payload.resume == ["p1"]
+
+    async def test_a_real_pause_is_resumed_with_the_approved_pick(self, monkeypatch):
+        await runs.create_run(None, "r1", "alice")
+        await runs.update_run(None, "r1", "awaiting_review")
+        first, *_ = await demo.start_run("r1")
+        _use(monkeypatch, demo._runs.pop("r1"))
+
+        resp = await routes.approve_picks(
+            "r1", routes.ApprovePicksRequest(approved_pick_ids=[first["pick_id"]]), user=ALICE
+        )
+
+        assert [p["pick"]["pick_id"] for p in resp.approved_picks] == [first["pick_id"]]
+
+    async def test_a_pause_lost_in_a_restart_does_not_start_a_new_run(self, monkeypatch, respx_mock):
+        """The row is in Postgres and the pause is in memory, so a restart keeps
+        one and loses the other. LangGraph answers a resume with no pause by
+        starting from the top, which bought new odds and new Claude calls, dropped
+        the approval and reported success."""
+        await runs.create_run(None, "r1", "alice")
+        await runs.update_run(None, "r1", "awaiting_review")
+        async with httpx.AsyncClient() as client:
+            _use(monkeypatch, build_graph(client))
+            with pytest.raises(HTTPException) as exc:
+                await routes.approve_picks(
+                    "r1", routes.ApprovePicksRequest(approved_pick_ids=["p1"]), user=ALICE
+                )
+            polled = await routes.get_run("r1", user=ALICE)
+
+        assert exc.value.status_code == 410
+        assert (polled.status, polled.error) == ("error", exc.value.detail)
+        assert respx_mock.calls.call_count == 0
 
     async def test_a_run_not_awaiting_review_is_409(self, monkeypatch):
         """The claim is a conditional update, so a second approve on an

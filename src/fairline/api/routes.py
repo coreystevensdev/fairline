@@ -201,7 +201,7 @@ async def get_run(run_id: str, user: Principal = Depends(require_user)):
             candidates=candidates,
             approved_picks=approved,
             trail=pick_trail(state.values.get("pick_messages") or []),
-            error=state.values.get("error"),
+            error=run["error"],
         )
     except Exception as exc:
         logger.warning("get_run: could not fetch graph state for run_id=%s: %s", run_id, exc)
@@ -235,6 +235,12 @@ async def approve_picks(run_id: str, req: ApprovePicksRequest, user: Principal =
     from langgraph.types import Command
 
     try:
+        if not (await graph.aget_state(config)).interrupts:
+            # LangGraph would start over from the top: new odds, new Claude
+            # calls, and this approval dropped
+            gone = "This run's picks are gone, most likely because the server restarted. Start a new run."
+            await update_run(registry, run_id, "error", error=gone)
+            raise HTTPException(status_code=410, detail=gone)
         result = await graph.ainvoke(
             Command(resume=req.approved_pick_ids),
             config=config,
@@ -242,6 +248,8 @@ async def approve_picks(run_id: str, req: ApprovePicksRequest, user: Principal =
         await update_run(registry, run_id, "complete")
         approved = [p.model_dump() if hasattr(p, "model_dump") else p for p in (result.get("approved_picks") or [])]
         return RunStatusResponse(run_id=run_id, status="complete", approved_picks=approved)
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("approve_picks: resume failed for run_id=%s", run_id)
         await update_run(registry, run_id, "error", error="Approval failed. See server logs.")

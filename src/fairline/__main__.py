@@ -220,15 +220,33 @@ async def _backfill_players(seasons: list[int]) -> None:
         print(f"backfilled {total} player games")
 
 
+async def _store_player_games(factory, rows) -> None:
+    """Save games in place of any copy an earlier run left. These tables have no
+    unique key, and a second copy would turn "last 10 games" into the last five."""
+    from sqlalchemy import delete
+
+    if not rows:
+        return
+    table = type(rows[0])
+    # Teams and dates match separately, so a loader that returns a date has to
+    # return every game its teams played that day. All three do.
+    async with factory() as session:
+        await session.execute(
+            delete(table).where(
+                table.team.in_({r.team for r in rows}),
+                table.game_date.in_({r.game_date for r in rows}),
+            )
+        )
+        session.add_all(rows)
+        await session.commit()
+
+
 async def _backfill_mlb_players(start_date: str, end_date: str) -> None:
     from fairline.db.session import get_session_factory
     from fairline.mlb_stats import fetch_mlb_batter_games
 
     rows = await fetch_mlb_batter_games(start_date, end_date)
-    factory = get_session_factory()
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(get_session_factory(), rows)
     print(f"backfilled {len(rows)} MLB batter games from {start_date} to {end_date}")
 
 
@@ -239,9 +257,7 @@ async def _backfill_nhl_players(team: str, season: str) -> None:
     factory = get_session_factory()
     async with httpx.AsyncClient() as client:
         rows = await fetch_nhl_skater_games(client, team, season)
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(factory, rows)
     print(f"backfilled {len(rows)} NHL skater games for {team} season {season}")
 
 
@@ -250,10 +266,7 @@ async def _backfill_nba_players(season: str, proxy: str | None) -> None:
     from fairline.nba_stats import fetch_nba_player_games
 
     rows = await fetch_nba_player_games(season, proxy=proxy)
-    factory = get_session_factory()
-    async with factory() as session:
-        session.add_all(rows)
-        await session.commit()
+    await _store_player_games(get_session_factory(), rows)
     print(f"backfilled {len(rows)} NBA player games for season {season}")
 
 
