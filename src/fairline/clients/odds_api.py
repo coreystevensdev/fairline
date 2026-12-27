@@ -105,8 +105,8 @@ def _parse_game(raw: dict) -> GameSnapshot | None:
         return None
 
     try:
-        parsed_time = datetime.fromisoformat(commence_time.rstrip("Z"))
-    except (ValueError, AttributeError):
+        parsed_time = datetime.fromisoformat(commence_time)
+    except (ValueError, TypeError):
         logger.warning("odds_api: skipping game %r with bad commence_time=%r", game_id, commence_time)
         return None
 
@@ -189,8 +189,8 @@ def _parse_score(raw: dict) -> GameScore | None:
     raw_commence = raw.get("commence_time")
     if raw_commence:
         try:
-            commence_time = datetime.fromisoformat(raw_commence.rstrip("Z"))
-        except (ValueError, AttributeError):
+            commence_time = datetime.fromisoformat(raw_commence)
+        except (ValueError, TypeError):
             commence_time = None
 
     home_score = away_score = None

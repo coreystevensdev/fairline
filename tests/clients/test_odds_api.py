@@ -6,6 +6,8 @@ are made. ODDS_API_KEY is set to a fake value via monkeypatch.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 import httpx
 import respx
@@ -499,6 +501,13 @@ async def test_fetch_scores_drops_a_score_the_parser_refuses():
     assert (scores[0].home_score, scores[0].away_score) == (27, 20)
 
 
+def test_kickoffs_keep_the_utc_the_api_sends():
+    kickoff = datetime(2026, 1, 15, 20, tzinfo=timezone.utc)
+
+    assert _parse_game(_NFL_GAME_FIXTURE).commence_time == kickoff
+    assert _parse_score(_NFL_GAME_FIXTURE).commence_time == kickoff
+
+
 def test_a_game_with_an_unparseable_kickoff_is_skipped(caplog):
     import logging
 
@@ -514,7 +523,7 @@ def test_a_game_with_an_unparseable_kickoff_is_skipped(caplog):
 
     with caplog.at_level(logging.WARNING, logger="fairline.clients.odds_api"):
         # A string the parser rejects, and a non-string, which raises a
-        # different exception on .rstrip. Both have to be the same skip.
+        # different exception. Both have to be the same skip.
         assert _parse_game({**base, "commence_time": "not-a-timestamp"}) is None
         assert _parse_game({**base, "commence_time": 1731196800}) is None
 
@@ -562,7 +571,8 @@ def test_an_outcome_with_an_unusable_price_is_dropped_without_the_market(caplog)
     assert any("bad price/point" in r.message for r in caplog.records)
 
 
-def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores():
+@pytest.mark.parametrize("kickoff", ["whenever", 1731196800])
+def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores(kickoff):
     from fairline.clients.odds_api import _parse_score
 
     raw = {
@@ -570,7 +580,7 @@ def test_a_score_payload_with_a_bad_kickoff_keeps_the_scores():
         "sport_key": "americanfootball_nfl",
         "home_team": "Kansas City Chiefs",
         "away_team": "Las Vegas Raiders",
-        "commence_time": "whenever",
+        "commence_time": kickoff,
         "completed": True,
         "scores": [
             {"name": "Kansas City Chiefs", "score": "27"},
