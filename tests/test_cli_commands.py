@@ -11,6 +11,7 @@ inside its own body and `from X import y` resolves X.y at call time.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -818,6 +819,7 @@ def _refused(status: int) -> httpx.HTTPStatusError:
         pytest.param(_refused(429), id="rate-limited"),
         pytest.param(_refused(503), id="server-error"),
         pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
+        pytest.param(json.JSONDecodeError("Expecting value", "<html>", 0), id="error-page-with-a-200"),
     ],
 )
 async def test_watch_waits_out_a_failure_that_can_pass(monkeypatch, use_factory, caplog, failure):

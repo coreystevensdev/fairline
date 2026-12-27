@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 
 import httpx
@@ -85,8 +86,8 @@ async def _settle(window_minutes: int, sport: str) -> None:
     )
 
 
-def _is_temporary(exc: httpx.HTTPError) -> bool:
-    """Rate limits, outages and dropped connections can clear by the next poll."""
+def _is_temporary(exc: Exception) -> bool:
+    """Rate limits, outages, dropped connections and error pages can clear by the next poll."""
     if not isinstance(exc, httpx.HTTPStatusError):
         return True
     return exc.response.status_code == 429 or exc.response.is_server_error
@@ -112,7 +113,7 @@ async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: 
             now = datetime.now(timezone.utc)
             try:
                 games = await _fetch_odds_for(client, sport)
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, json.JSONDecodeError) as exc:
                 # under --once the next try is cron's, which has to see this one fail
                 if once or not _is_temporary(exc):
                     raise
