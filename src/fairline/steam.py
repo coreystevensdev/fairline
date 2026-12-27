@@ -534,16 +534,18 @@ async def approve_steam_candidate(session_factory, candidate_id: str, user_id: s
 
 
 async def reject_steam_candidate(session_factory, candidate_id: str) -> bool:
-    from sqlalchemy import select as sa_select
+    from sqlalchemy import update as sa_update
 
     from fairline.db.models import SteamCandidate
 
     async with session_factory() as session:
-        cand = (
-            await session.execute(sa_select(SteamCandidate).where(SteamCandidate.id == candidate_id))
-        ).scalar_one_or_none()
-        if cand is None or cand.status != "pending":
+        # The same claim approve makes, so only one of the two can win.
+        claimed = await session.execute(
+            sa_update(SteamCandidate)
+            .where(SteamCandidate.id == candidate_id, SteamCandidate.status == "pending")
+            .values(status="rejected")
+        )
+        if claimed.rowcount != 1:
             return False
-        cand.status = "rejected"
         await session.commit()
         return True
