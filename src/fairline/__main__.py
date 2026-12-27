@@ -8,6 +8,8 @@ import logging
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 SPORT_CHOICES = [
     "americanfootball_nfl",
     "basketball_nba",
@@ -83,6 +85,13 @@ async def _settle(window_minutes: int, sport: str) -> None:
     )
 
 
+def _is_temporary(exc: httpx.HTTPError) -> bool:
+    """Rate limits, outages and dropped connections can clear by the next poll."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return True
+    return exc.response.status_code == 429 or exc.response.is_server_error
+
+
 async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: str) -> None:
     import os
     from datetime import datetime, timezone
@@ -101,7 +110,15 @@ async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: 
     async with httpx.AsyncClient() as client:
         while True:
             now = datetime.now(timezone.utc)
-            games = await _fetch_odds_for(client, sport)
+            try:
+                games = await _fetch_odds_for(client, sport)
+            except httpx.HTTPError as exc:
+                # under --once the next try is cron's, which has to see this one fail
+                if once or not _is_temporary(exc):
+                    raise
+                logger.warning("odds poll failed, trying again in %ds: %s", interval_seconds, exc)
+                await asyncio.sleep(interval_seconds)
+                continue
             upcoming = games_in_window(games, now=now, window_hours=window_hours)
             if not upcoming:
                 print(f"no games within {window_hours}h; exiting")

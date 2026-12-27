@@ -757,6 +757,66 @@ async def test_watch_sleeps_between_cycles_when_not_running_once(
     assert "KC -3.5 moved 1.0" in capsys.readouterr().out
 
 
+def _refused(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.the-odds-api.com/v4/sports/x/odds/")
+    return httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(_refused(429), id="rate-limited"),
+        pytest.param(_refused(503), id="server-error"),
+        pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
+    ],
+)
+async def test_watch_waits_out_a_failure_that_can_pass(monkeypatch, use_factory, caplog, failure):
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    answers = [failure, []]
+
+    async def odds(client, sport):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("fairline.clients.odds_api.fetch_odds", odds)
+
+    await cli._watch(45, 3.0, False, "americanfootball_nfl")
+
+    assert answers == [], "the loop never polled again"
+    assert slept == [45]
+    assert str(failure) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "status,once",
+    [
+        pytest.param(401, False, id="refused-key"),
+        pytest.param(403, False, id="forbidden"),
+        pytest.param(422, False, id="bad-request"),
+        # the next try belongs to cron, which only reports a run that fails
+        pytest.param(429, True, id="rate-limited-under-cron"),
+    ],
+)
+async def test_watch_stops_when_waiting_here_would_not_help(monkeypatch, use_factory, status, once):
+    answers = [_refused(status)]
+
+    async def odds(client, sport):
+        raise answers.pop()
+
+    monkeypatch.setattr("asyncio.sleep", _async_returning(None))
+    monkeypatch.setattr("fairline.clients.odds_api.fetch_odds", odds)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await cli._watch(45, 3.0, once, "americanfootball_nfl")
+
+
 async def test_settle_passes_the_fetched_snapshots_to_the_prop_settler(
     monkeypatch, use_factory, capsys
 ):

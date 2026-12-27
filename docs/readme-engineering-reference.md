@@ -273,7 +273,7 @@ Each cycle stores Pinnacle and retail prices for games kicking off within the wi
 STEAM Kansas City Chiefs (spreads) -110 -> -125 point -2.5 -> -3 KEY in 6m via pinnacle
 ```
 
-Use `--once` under cron. Every poll costs three Odds API requests per league, one for each market; the quota math lives in Running a season.
+Use `--once` under cron. Without it, a poll that hits a rate limit, an outage or a dropped connection is logged and tried again next time, and a refused key stops the watcher. Every poll costs three Odds API requests per league, one for each market; the quota math lives in Running a season.
 
 Steam events also become pick candidates: the watcher scans the same cycle's retail prices for books still at least 2 points of implied probability behind the new sharp number and queues them as pending candidates with the edge math attached. Retail prices count only at the point the sharp book moved to, so a book still dealing the old number is not flagged: valuing that half point needs a push model the steam path does not have. The queue is shared with the matchup agent (candidates carry a `source`); review and approve:
 
