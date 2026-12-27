@@ -453,12 +453,12 @@ async def _create_user(email: str) -> None:
     print("Store the key now; only its hash is kept. Re-running rotates it.")
 
 
-def _add_sport_arg(parser: argparse.ArgumentParser) -> None:
+def _add_sport_arg(parser: argparse.ArgumentParser, takes_all: bool = True) -> None:
     parser.add_argument(
         "--sport",
-        choices=SPORT_CHOICES + ["all"],
+        choices=SPORT_CHOICES + ["all"] if takes_all else SPORT_CHOICES,
         default="americanfootball_nfl",
-        help="league to operate on; 'all' costs four times as much as one",
+        help="league to operate on" + ("; 'all' costs four times as much as one" if takes_all else ""),
     )
 
 
@@ -527,7 +527,8 @@ def main() -> None:
     props = sub.add_parser(
         "props", help="scan player props for retail prices lagging the sharp fair number"
     )
-    _add_sport_arg(props)
+    # one league at a time: each has its own prop markets, and --markets is one list
+    _add_sport_arg(props, takes_all=False)
     props.add_argument(
         "--markets",
         default="player_pass_yds,player_rush_yds,player_reception_yds,player_receptions",
@@ -577,7 +578,7 @@ def main() -> None:
     matchup = sub.add_parser(
         "matchup", help="queue prop candidates where history-adjusted numbers beat retail"
     )
-    _add_sport_arg(matchup)
+    _add_sport_arg(matchup, takes_all=False)
     matchup.add_argument(
         "--markets",
         default="player_pass_yds,player_rush_yds,player_reception_yds,player_receptions",

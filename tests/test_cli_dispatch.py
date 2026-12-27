@@ -168,3 +168,27 @@ def test_an_unknown_sport_is_rejected_before_any_work(monkeypatch):
     # choices has to reject it at parse time; reaching _settle would spend an
     # Odds API request on a league the client cannot query.
     assert seen == []
+
+
+@pytest.mark.parametrize("command", ["props", "matchup"])
+def test_prop_commands_take_one_league_at_a_time(monkeypatch, capsys, command):
+    """Each league has its own prop markets, so one --markets list can't cover all four."""
+    seen = _record(monkeypatch, f"_{command}")
+    monkeypatch.setattr("sys.argv", ["fairline", command, "--sport", "all"])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    assert "invalid choice: 'all'" in capsys.readouterr().err
+    assert seen == []
+
+
+@pytest.mark.parametrize("command", ["settle", "grade", "watch"])
+def test_the_season_jobs_still_take_every_league(monkeypatch, command):
+    seen = _record(monkeypatch, f"_{command}")
+    monkeypatch.setattr("sys.argv", ["fairline", command, "--sport", "all"])
+
+    cli.main()
+
+    assert [args[-1] for args in seen] == ["all"]
