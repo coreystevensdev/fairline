@@ -1,7 +1,8 @@
-"""Ratings-based simulation model for NFL (design: docs/sim-design.md).
+"""Ratings-based simulation model (design: docs/sim-design.md).
 
-Elo-style points-scale ratings fit from game results, a Normal margin model,
-and a graph node that turns them into sim_lines for the pick blend. All
+Elo-style points-scale ratings and scoring rates fit from game results, a
+Normal margin model for NFL and NBA, a Poisson one for NHL and MLB, and a
+graph node that turns them into sim_lines for the pick blend. All
 numbers come from math over data; the LLM is never asked for a probability.
 
 The nflverse games file also carries closing spreads and totals, so one
@@ -175,14 +176,14 @@ def expected_total(rates: dict, league_avg: float, home: str, away: str) -> floa
     return 2 * league_avg + h["off"] + a["off"] + h["def"] + a["def"]
 
 
-def season_of(when: datetime) -> int:
-    """Season a date belongs to, using the August boundary.
+def season_of(when: datetime, sport: str) -> int:
+    """Season a date belongs to, named for the year it starts.
 
-    Exact for NFL. For NBA and NHL (October to June) it splits midseason at
-    New Year, which only affects the ratings' between-season regression;
-    scoring rates already filter to the latest label and stay coherent.
-    MLB (March to October) maps cleanly.
+    NFL, NBA and NHL seasons run over New Year, so they turn over in August.
+    A baseball season fits inside one calendar year.
     """
+    if sport == "baseball_mlb":
+        return when.year
     return when.year if when.month >= 8 else when.year - 1
 
 
@@ -395,9 +396,8 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
 
     Caller-supplied sim lines keep the last word: the model only fills
     game/market combinations the request left empty. Also fills sim_scenarios,
-    the per-game what-if runs the pick agent's simulate tool reads. NFL only
-    for now; other sports pass through untouched (their margin distributions
-    need different families, per the design doc).
+    the per-game what-if runs the pick agent's simulate tool reads. A sport
+    with no entry in SPORT_MODELS passes through untouched.
     """
     caller_lines: list[SimLine] = list(state.get("sim_lines", []))
     games = state.get("games", [])
@@ -414,8 +414,10 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
             (
                 await session.execute(
                     select(GameResult)
-                    .where(GameResult.sport == sport)
-                    .order_by(GameResult.commence_time)
+                    # ratings follow the calendar, and a game with no date has no place in it
+                    .where(GameResult.sport == sport, GameResult.commence_time.is_not(None))
+                    # the id settles games that kick off together, which come back in any order
+                    .order_by(GameResult.commence_time, GameResult.game_id)
                 )
             )
             .scalars()
@@ -426,7 +428,7 @@ async def sim_agent(state: FairlineState, session_factory=None) -> dict:
 
     sim_input = [
         {
-            "season": season_of(r.commence_time) if r.commence_time else 0,
+            "season": season_of(r.commence_time, sport),
             "home_team": r.home_team,
             "away_team": r.away_team,
             "home_score": r.home_score,
