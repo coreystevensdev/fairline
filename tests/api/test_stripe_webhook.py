@@ -275,18 +275,21 @@ async def test_missing_secret_rejects_without_attempting_verification(
 
 
 _BODY = json.dumps(_checkout()).encode()
+_BAD_SIGNATURE = routes.stripe.error.SignatureVerificationError
 
 
 @pytest.mark.parametrize(
-    "body,signature",
+    "body,signature,cause",
     [
-        pytest.param(b"not json", _sign(b"not json"), id="malformed-payload"),
-        pytest.param(_BODY, _sign(_BODY, "someone-elses-secret"), id="forged-signature"),
-        pytest.param(_BODY, None, id="no-signature"),
+        pytest.param(b"not json", _sign(b"not json"), json.JSONDecodeError, id="malformed-payload"),
+        pytest.param(_BODY, _sign(_BODY, "someone-elses-secret"), _BAD_SIGNATURE, id="forged-signature"),
+        pytest.param(_BODY, None, _BAD_SIGNATURE, id="no-signature"),
     ],
 )
-async def test_unverifiable_event_never_reaches_the_database(no_database, body, signature):
+async def test_unverifiable_event_never_reaches_the_database(no_database, body, signature, cause):
     with pytest.raises(HTTPException) as exc:
         await routes.stripe_webhook(_FakeRequest(body), stripe_signature=signature)
 
     assert exc.value.status_code == 400
+    # every refusal is a 400, so only the cause shows which check made it
+    assert type(exc.value.__context__) is cause

@@ -140,6 +140,26 @@ async def test_seed_demo_is_idempotent_and_reset_rewrites(session_factory):
     assert len(picks) == first["picks"]
 
 
+async def test_reset_leaves_a_real_candidate_in_the_queue(session_factory):
+    await seed_demo(session_factory)
+    async with session_factory() as session:
+        session.add(SteamCandidate(
+            id="7d0c1c8e-2f51-4a52-9d0e-0f6f0c1b2a34", sport="americanfootball_nfl",
+            game_id="evt-1", home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
+            market="spreads", selection="Kansas City Chiefs -3.0", book="fanduel", price=-110,
+            sharp_probability=0.55, implied_probability=0.524, edge_pct=0.026, ev_pct=0.05,
+            rationale="moved",
+        ))
+        await session.commit()
+
+    written = await seed_demo(session_factory, reset=True)
+
+    async with session_factory() as session:
+        ids = (await session.execute(select(SteamCandidate.id))).scalars().all()
+    assert "7d0c1c8e-2f51-4a52-9d0e-0f6f0c1b2a34" in ids
+    assert len(ids) == written["candidates"] + 1
+
+
 async def test_seed_demo_reuses_an_existing_user_and_run(session_factory):
     from fairline.db.models import Run, User
     from fairline.seed import DEMO_EMAIL, DEMO_RUN_ID

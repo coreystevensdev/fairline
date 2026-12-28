@@ -464,7 +464,7 @@ async def create_steam_candidates(
 
 
 async def approve_steam_candidate(session_factory, candidate_id: str, user_id: str) -> str | None:
-    """Turn a pending candidate into a Pick with source='steam'. None if gone."""
+    """Turn a pending candidate into a Pick that keeps its source. None if gone."""
     import uuid
     from datetime import timezone as _tz
 

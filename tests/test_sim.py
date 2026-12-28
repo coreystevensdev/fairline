@@ -13,7 +13,9 @@ from fairline.sim import (
     HFA_POINTS,
     build_ratings,
     cover_probability,
+    parse_gameday,
     parse_nflverse_games,
+    poisson_win_probability,
     season_of,
     sim_agent,
     win_probability,
@@ -115,8 +117,26 @@ class TestRatings:
 
 
 def test_season_of_maps_january_to_prior_season():
-    assert season_of(datetime(2026, 1, 15, tzinfo=timezone.utc)) == 2025
-    assert season_of(datetime(2025, 10, 5, tzinfo=timezone.utc)) == 2025
+    for sport in ("americanfootball_nfl", "basketball_nba", "icehockey_nhl"):
+        assert season_of(datetime(2026, 1, 15, tzinfo=timezone.utc), sport) == 2025
+        assert season_of(datetime(2025, 10, 5, tzinfo=timezone.utc), sport) == 2025
+
+
+def test_a_baseball_season_is_one_calendar_year():
+    for month in (3, 7, 8, 11):
+        assert season_of(datetime(2025, month, 1, tzinfo=timezone.utc), "baseball_mlb") == 2025
+
+
+@pytest.mark.parametrize(
+    "gameday,utc_hour",
+    [
+        pytest.param("2025-09-07", 4, id="daylight-time"),
+        pytest.param("2025-11-09", 5, id="standard-time"),
+    ],
+)
+def test_a_gameday_is_midnight_eastern_on_both_clocks(gameday, utc_hour):
+    day = datetime.fromisoformat(gameday)
+    assert parse_gameday({"gameday": gameday}) == day.replace(hour=utc_hour, tzinfo=timezone.utc)
 
 
 def test_parse_nflverse_games_maps_codes_and_lines():
@@ -852,3 +872,69 @@ async def test_sim_agent_prices_a_poisson_spread_and_total(session_factory):
     sc = out["sim_scenarios"]["up-1"]
     assert set(sc) == set(SCENARIOS)
     assert set(sc["as_reported"]) == {"h2h", "spreads", "totals"}
+
+
+def _bare_game(sport: str, home: str, away: str) -> GameSnapshot:
+    return GameSnapshot(
+        game_id="up",
+        sport=sport,
+        home_team=home,
+        away_team=away,
+        commence_time=NOW + timedelta(days=1),
+        bookmakers=[],
+    )
+
+
+async def test_a_baseball_team_keeps_its_spring_results_after_august(session_factory):
+    home, away = "New York Yankees", "Boston Red Sox"
+    played = [(datetime(2025, 6, day, tzinfo=timezone.utc), 5, 3) for day in range(1, 7)]
+    played.append((datetime(2025, 8, 2, tzinfo=timezone.utc), 2, 4))
+    async with session_factory() as session:
+        for i, (when, home_score, away_score) in enumerate(played):
+            session.add(
+                GameResult(
+                    game_id=f"mlb{i}",
+                    sport="baseball_mlb",
+                    home_team=home,
+                    away_team=away,
+                    commence_time=when,
+                    home_score=home_score,
+                    away_score=away_score,
+                )
+            )
+        await session.commit()
+
+    state = {"sport": "baseball_mlb", "games": [_bare_game("baseball_mlb", home, away)]}
+    out = await sim_agent(state, session_factory=session_factory)
+
+    # 32 runs for and 22 against over 7 games: 5.35 expected runs to 2.37
+    assert out["sim_lines"][0].probability == pytest.approx(
+        poisson_win_probability(37.42 / 7, 16.58 / 7)
+    )
+
+
+async def test_a_game_with_no_date_does_not_move_the_ratings(session_factory):
+    home, away = "Kansas City Chiefs", "Denver Broncos"
+
+    def result(game_id, when, home_score, away_score):
+        return GameResult(
+            game_id=game_id,
+            sport="americanfootball_nfl",
+            home_team=home,
+            away_team=away,
+            commence_time=when,
+            home_score=home_score,
+            away_score=away_score,
+        )
+
+    state = {"sport": "americanfootball_nfl", "games": [_bare_game("americanfootball_nfl", home, away)]}
+    async with session_factory() as session:
+        session.add_all(result(f"h{i}", NOW - timedelta(days=7 * i), 30, 13) for i in range(1, 9))
+        await session.commit()
+    dated_only = await sim_agent(state, session_factory=session_factory)
+
+    async with session_factory() as session:
+        session.add(result("undated", None, 3, 45))
+        await session.commit()
+
+    assert await sim_agent(state, session_factory=session_factory) == dated_only
