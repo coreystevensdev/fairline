@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 DEMO_USER_ID = "demo-0000-0000-0000-000000000000"
 DEMO_EMAIL = "demo@fairline.invalid"
 DEMO_RUN_ID = "demo-run-0000-0000-000000000000"
+DEMO_CANDIDATE_PREFIX = "demo-pending-"
 
 # (sport, away, home, market, selection, book, price, closing_prob, result, source, rationale)
 #
@@ -109,9 +110,12 @@ async def seed_demo(session_factory, reset: bool = False) -> dict:
 
     async with session_factory() as session:
         if reset:
-            for table in (Pick, SteamCandidate, Run):
-                await session.execute(delete(table).where(table.user_id == DEMO_USER_ID)
-                                      if hasattr(table, "user_id") else delete(table))
+            for table in (Pick, Run):
+                await session.execute(delete(table).where(table.user_id == DEMO_USER_ID))
+            # candidates have no owner, so the seeded id is all that marks a sample one
+            await session.execute(
+                delete(SteamCandidate).where(SteamCandidate.id.startswith(DEMO_CANDIDATE_PREFIX))
+            )
             await session.execute(delete(User).where(User.id == DEMO_USER_ID))
             await session.commit()
 
@@ -161,7 +165,7 @@ async def seed_demo(session_factory, reset: bool = False) -> dict:
                 sharp_prob, source, rationale) in enumerate(_PENDING):
             taken = american_to_prob(price)
             session.add(SteamCandidate(
-                id=f"demo-pending-{i}", sport=sport, game_id=f"demo-pending-{sport}-{i}",
+                id=f"{DEMO_CANDIDATE_PREFIX}{i}", sport=sport, game_id=f"demo-pending-{sport}-{i}",
                 home_team=home, away_team=away,
                 commence_time=now + timedelta(days=1, hours=i),
                 market=market, selection=selection, book=book, price=price,

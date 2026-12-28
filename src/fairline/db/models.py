@@ -18,7 +18,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     # SHA-256 of the fl_ API key; the plaintext is shown once at issue and never stored
-    api_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    api_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     is_pro: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -49,26 +49,26 @@ class Pick(Base):
         String(50), nullable=False, default="americanfootball_nfl", server_default="americanfootball_nfl"
     )
     game_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    home_team: Mapped[str] = mapped_column(String(100))
-    away_team: Mapped[str] = mapped_column(String(100))
-    commence_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    market: Mapped[str] = mapped_column(String(50))
-    selection: Mapped[str] = mapped_column(String(255))
-    book: Mapped[str] = mapped_column(String(100))
-    price: Mapped[int] = mapped_column(Integer)
-    sharp_probability: Mapped[float] = mapped_column(Float)
+    home_team: Mapped[str | None] = mapped_column(String(100))
+    away_team: Mapped[str | None] = mapped_column(String(100))
+    commence_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    market: Mapped[str | None] = mapped_column(String(50))
+    selection: Mapped[str | None] = mapped_column(String(255))
+    book: Mapped[str | None] = mapped_column(String(100))
+    price: Mapped[int | None] = mapped_column(Integer)
+    sharp_probability: Mapped[float | None] = mapped_column(Float)
     # caller-supplied simulation estimate; NULL when no sim was provided for this pick
     sim_probability: Mapped[float | None] = mapped_column(Float)
-    blended_probability: Mapped[float] = mapped_column(Float)
-    edge_pct: Mapped[float] = mapped_column(Float)
-    ev_pct: Mapped[float] = mapped_column(Float)
-    confidence: Mapped[str] = mapped_column(String(20))
-    rationale: Mapped[str] = mapped_column(Text)
+    blended_probability: Mapped[float | None] = mapped_column(Float)
+    edge_pct: Mapped[float | None] = mapped_column(Float)
+    ev_pct: Mapped[float | None] = mapped_column(Float)
+    confidence: Mapped[str | None] = mapped_column(String(20))
+    rationale: Mapped[str | None] = mapped_column(Text)
     # producing agent ("model", "steam", ...); the agent leaderboard groups on this
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="model", server_default="model")
     # comma-separated split names that fed a matchup pick; NULL for other agents
     angles: Mapped[str | None] = mapped_column(Text)
-    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Outcome fields -- filled by `fairline settle` (closing line) and `fairline grade` (result)
     closing_price: Mapped[int | None] = mapped_column(Integer)
@@ -114,6 +114,10 @@ class GameResult(Base):
     """
 
     __tablename__ = "game_results"
+    __table_args__ = (
+        Index("ix_game_results_sport_home", "sport", "home_team"),
+        Index("ix_game_results_sport_away", "sport", "away_team"),
+    )
 
     game_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     sport: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -172,7 +176,9 @@ class SteamCandidate(Base):
     ev_pct: Mapped[float] = mapped_column(Float, nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     angles: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(10), nullable=False, default="pending", server_default="pending")
+    status: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="pending", server_default="pending", index=True
+    )
 
 
 class PlayerGame(Base):

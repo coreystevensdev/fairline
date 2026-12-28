@@ -10,6 +10,7 @@ Docs: https://the-odds-api.com/liveapi/guides/v4/
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime
@@ -56,7 +57,11 @@ async def _get(client: httpx.AsyncClient, path: str, timeout: float = 30.0, **pa
             request=resp.request,
             response=resp,
         )
-    return resp.json()
+    try:
+        return resp.json()
+    except UnicodeDecodeError as exc:
+        # callers read a JSONDecodeError as a bad answer and any other ValueError as bad settings
+        raise json.JSONDecodeError(str(exc), "", 0) from exc
 
 
 async def fetch_odds(
@@ -68,11 +73,12 @@ async def fetch_odds(
     """Fetch current odds for one sport from the sharp and retail books above.
 
     Returns an empty list when no games are scheduled (off-season).
-    Raises httpx.HTTPStatusError on API errors (e.g., quota exceeded).
+    Raises httpx.HTTPStatusError on API errors (e.g., quota exceeded) and
+    json.JSONDecodeError when a 200 answer isn't a list of games.
     """
     if sport not in SUPPORTED_SPORTS:
         raise ValueError(f"unsupported sport {sport!r}; supported: {sorted(SUPPORTED_SPORTS)}")
-    raw: list[dict] = await _get(
+    raw = await _get(
         client,
         f"/sports/{sport}/odds/",
         bookmakers=_BOOKMAKERS,
@@ -80,6 +86,8 @@ async def fetch_odds(
         oddsFormat=odds_format,
         dateFormat="iso",
     )
+    if not isinstance(raw, list):
+        raise json.JSONDecodeError("expected a list of games", "", 0)
     games = []
     for g in raw:
         parsed = _parse_game(g)

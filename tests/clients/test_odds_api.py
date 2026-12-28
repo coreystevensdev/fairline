@@ -6,6 +6,7 @@ are made. ODDS_API_KEY is set to a fake value via monkeypatch.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -426,6 +427,25 @@ async def test_fetch_odds_drops_a_game_the_parser_refuses():
         games = await fetch_odds(client, "americanfootball_nfl")
 
     assert [g.game_id for g in games] == ["ok"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b'{"message": "try again soon"}', id="an-object"),
+        pytest.param(b'[{"id": "\xff"}]', id="not-utf-8"),
+    ],
+)
+@respx.mock
+async def test_an_unreadable_200_fails_the_way_broken_json_does(body):
+    # the watcher waits this error out and the odds agent calls it malformed
+    respx.get(f"{_ODDS_BASE}/sports/americanfootball_nfl/odds/").mock(
+        return_value=httpx.Response(200, content=body)
+    )
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(json.JSONDecodeError):
+            await fetch_odds(client, "americanfootball_nfl")
 
 
 async def test_fetch_scores_rejects_an_unsupported_sport():

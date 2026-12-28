@@ -1,7 +1,7 @@
-"""Unit tests for odds_agent node logic.
+"""Unit tests for the odds agent.
 
-Tests cover best_sharp_book priority ordering and _derive_fair_line math.
-These are pure (no network, no graph) so they run without API keys.
+They cover which sharp book is used, the fair line math and how each kind of
+failed fetch is named. The fetch is always faked, so no API key is needed.
 """
 
 from __future__ import annotations
@@ -183,7 +183,7 @@ class TestOddsAgentErrorClassification:
 
         monkeypatch.setattr("fairline.agents.odds.fetch_odds", fake_fetch_odds)
         result = await odds_agent({"sport": "americanfootball_nfl"}, client=None)
-        assert "timed out" in result["error"].lower()
+        assert "request timed out" in result["error"]
 
     @pytest.mark.asyncio
     async def test_parse_error_is_named(self, monkeypatch):
