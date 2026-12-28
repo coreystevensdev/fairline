@@ -167,6 +167,26 @@ async def test_a_long_transcript_is_priced_before_the_call(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_names_the_limit_that_refused(monkeypatch):
+    """Waiting for next month only helps with the budget, so a call refused for
+    its size can't say the month's money is gone."""
+    monkeypatch.setattr(pick, "_call_model", ScriptedModel())
+    unusual = cost.build_cap()
+    for _ in range(5):
+        unusual.record(0.001)
+    monkeypatch.setenv("FAIRLINE_CALL_CEILING_USD", "0.01")
+    too_large = cost.build_cap()
+
+    errors = []
+    for cap in (unusual, too_large):
+        monkeypatch.setattr(cost, "generation_cap", cap)
+        errors.append((await pick.pick_agent(_state()))["error"])
+
+    assert errors[0].startswith("This model call could cost far more than recent ones")
+    assert errors[1].startswith("This model call could cost more than the limit for one call")
+
+
+@pytest.mark.asyncio
 async def test_concurrent_turns_cannot_both_pass_the_budget(monkeypatch):
     """Two runs share the cap. Without a lock the second check runs while the
     first call is still out, against a ledger that does not hold its spend."""

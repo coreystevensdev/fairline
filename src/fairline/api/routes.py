@@ -19,6 +19,7 @@ import stripe
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import desc, select
+from sqlalchemy.dialects.postgresql import insert
 
 from langgraph.errors import GraphInterrupt
 
@@ -26,7 +27,7 @@ from fairline.agents.pick_tools import pick_trail
 from fairline.api.auth import Principal, require_user
 from fairline.api.main import get_graph
 from fairline.runs import claim_run, create_run, fetch_run, update_run
-from fairline.db.models import Pick, User
+from fairline.db.models import Pick, StripeSubscription, User
 from fairline.db.session import get_session_factory
 from fairline.state import SimLine, FairlineState
 
@@ -100,10 +101,13 @@ def _registry_factory():
         return None
 
 
-# Stripe event ids we have already applied (per-instance; an old "created"
-# redelivered after a "deleted" would otherwise turn is_pro back on).
+# Stripe event ids we have already applied (per-instance; an old status
+# redelivered after a newer one would otherwise replace it).
 # Last remaining in-process registry; a DB table is the production answer.
 _processed_stripe_events: set[str] = set()
+
+# past_due stays in because Stripe may still collect that payment
+_PRO_STATUSES = {"trialing", "active", "past_due"}
 
 
 @router.get("/health")
@@ -391,6 +395,30 @@ async def team_trends(
     return {"team": team, **compute_team_trends(results, team, last_n=last_n)}
 
 
+async def _apply_subscription_event(session, subscription_id, user_ref, status) -> None:
+    # A new subscription's first events arrive together. The insert can't clash
+    # and the row lock makes the second request wait for the first.
+    await session.execute(
+        insert(StripeSubscription).values(id=subscription_id).on_conflict_do_nothing()
+    )
+    subscription = await session.get(StripeSubscription, subscription_id, with_for_update=True)
+    # Stripe never reopens a canceled subscription, so anything after that is late
+    if status and subscription.status != "canceled":
+        subscription.status = status
+
+    user_id = user_ref or subscription.user_id
+    user = await session.get(User, user_id, with_for_update=True) if user_id else None
+    if user:
+        subscription.user_id = user.id
+        statuses = await session.scalars(
+            select(StripeSubscription.status).where(StripeSubscription.user_id == user.id)
+        )
+        # no status yet means the checkout got here first, and that is a payment
+        user.is_pro = any(s is None or s in _PRO_STATUSES for s in statuses)
+    elif not status:
+        logger.warning("stripe: checkout for subscription=%r names no user", subscription_id)
+
+
 @router.post("/api/stripe/webhook", status_code=200)
 async def stripe_webhook(request: Request, stripe_signature: str = Header(None)):
     payload = await request.body()
@@ -410,37 +438,23 @@ async def stripe_webhook(request: Request, stripe_signature: str = Header(None))
         return {"received": True, "duplicate": True}
 
     obj = event["data"]["object"]
-    customer_id = obj.get("customer")
-    is_payer = User.stripe_customer_id == customer_id
-    is_pro_grant: bool | None = None
+    subscription_id = user_ref = status = None
     if event["type"] == "checkout.session.completed" and obj.get("mode") == "subscription":
-        # the one event that names our user; the rest know only Stripe's customer
-        is_payer = User.id == obj.get("client_reference_id")
-        is_pro_grant = True
-    elif event["type"] == "customer.subscription.created":
-        is_pro_grant = True
-    elif event["type"] == "customer.subscription.deleted":
-        is_pro_grant = False
+        # the one event that names our user; the rest know only the subscription
+        subscription_id, user_ref = obj["subscription"], obj.get("client_reference_id")
+    elif event["type"].startswith("customer.subscription.") and obj["status"] != "incomplete":
+        # incomplete only ever comes first, so one that turns up later is old news
+        subscription_id, status = obj["id"], obj["status"]
 
-    if customer_id and is_pro_grant is not None:
+    if subscription_id:
         try:
             factory = get_session_factory()
         except RuntimeError:
-            logger.error("stripe: no database available for customer=%r", customer_id)
+            logger.error("stripe: no database available for subscription=%r", subscription_id)
             raise HTTPException(status_code=503, detail="Database unavailable")
         async with factory() as session:
-            result = await session.execute(select(User).where(is_payer))
-            user = result.scalar_one_or_none()
-            if user:
-                user.stripe_customer_id = customer_id
-                user.is_pro = is_pro_grant
-                await session.commit()
-            else:
-                logger.warning(
-                    "stripe: no user found for customer_id=%r on event=%s",
-                    customer_id,
-                    event["type"],
-                )
+            await _apply_subscription_event(session, subscription_id, user_ref, status)
+            await session.commit()
 
     if event_id:
         _processed_stripe_events.add(event_id)

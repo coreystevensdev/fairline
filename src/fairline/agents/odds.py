@@ -95,10 +95,13 @@ async def odds_agent(state: FairlineState, client: httpx.AsyncClient) -> dict:
         games = await fetch_odds(client, sport)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        if status in (401, 403):
+        # a month with no credits left is a 401 too, and only the body says so
+        if "OUT_OF_USAGE_CREDITS" in exc.response.text:
+            kind = "quota exceeded"
+        elif status in (401, 403):
             kind = "authentication/authorization error"
         elif status == 429:
-            kind = "quota exceeded"
+            kind = "rate limited"
         else:
             kind = f"HTTP {status} error"
         logger.error("odds_agent: %s: %s", kind, exc)

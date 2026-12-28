@@ -11,6 +11,7 @@ inside its own body and `from X import y` resolves X.y at call time.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -124,8 +125,30 @@ async def test_watch_with_no_games_in_window_writes_nothing(
     assert wrote == []
 
 
-async def test_watch_survives_a_failing_webhook(monkeypatch, use_factory, capsys):
-    monkeypatch.setenv("FAIRLINE_WEBHOOK_URL", "https://hooks.example.invalid/x")
+async def _no_route(self, url, **kwargs):
+    raise httpx.ConnectError("no route to host")
+
+
+def _answers(status: int):
+    async def post(self, url, **kwargs):
+        return httpx.Response(status, request=httpx.Request("POST", url))
+
+    return post
+
+
+@pytest.mark.parametrize(
+    "post,logged",
+    [
+        pytest.param(_answers(200), [], id="delivered"),
+        # what Slack and Discord answer once a webhook has been deleted
+        pytest.param(_answers(404), ["webhook refused the alert: 404"], id="refused"),
+        pytest.param(_no_route, ["webhook post failed: no route to host"], id="unreachable"),
+    ],
+)
+async def test_watch_goes_on_and_logs_an_alert_the_webhook_lost(
+    monkeypatch, use_factory, capsys, caplog, post, logged
+):
+    monkeypatch.setenv("FAIRLINE_WEBHOOK_URL", "https://hooks.example.invalid/token-that-must-not-leak")
     monkeypatch.setattr("asyncio.sleep", _async_returning(None))
     monkeypatch.setattr(
         "fairline.clients.odds_api.fetch_odds", _odds_returning([_game()])
@@ -140,16 +163,16 @@ async def test_watch_survives_a_failing_webhook(monkeypatch, use_factory, capsys
         "fairline.steam.format_steam_event", lambda e: "KC -3.5 moved 1.0"
     )
 
-    async def exploding_post(self, url, **kwargs):
-        raise httpx.ConnectError("no route to host")
-
-    monkeypatch.setattr(httpx.AsyncClient, "post", exploding_post)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
 
     await cli._watch(120, 3.0, True, "americanfootball_nfl")
 
     # The webhook is a courtesy. Losing it must not cost the line snapshots
     # the cycle already wrote, so the event still prints.
     assert "KC -3.5 moved 1.0" in capsys.readouterr().out
+    assert [r.getMessage() for r in caplog.records if r.name == cli.logger.name] == logged
+    # a Slack or Discord webhook's address is its password
+    assert "token-that-must-not-leak" not in caplog.text
 
 
 def _async_returning(value):
@@ -443,6 +466,34 @@ async def test_backfill_players_replaces_a_season_rather_than_appending(
     # delete it would double every player's game count.
     assert len(rows) == 2
     assert "backfilled 2 player games" in capsys.readouterr().out
+
+
+async def test_a_night_game_prop_grades_against_the_backfilled_box_score(
+    use_factory, respx_mock
+):
+    from fairline.matchup import PLAYER_STATS_URL, grade_prop_picks
+    from fairline.sim import NFLVERSE_GAMES_URL
+
+    respx_mock.get(NFLVERSE_GAMES_URL).mock(
+        return_value=httpx.Response(200, text=_GAMES_CSV)
+    )
+    respx_mock.get(PLAYER_STATS_URL.format(season=2025)).mock(
+        return_value=httpx.Response(
+            200,
+            text="season,week,player_display_name,position,team,opponent_team,passing_yards\n"
+            "2025,10,Patrick Mahomes,QB,KC,LV,291\n",
+        )
+    )
+    await cli._backfill_players([2025])
+
+    pick = _prop_pick("p1", "evt-1", hours_out=0)
+    # 8:20 pm Eastern on November 9, the date nflverse gives this game
+    pick.commence_time = datetime(2025, 11, 10, 1, 20, tzinfo=timezone.utc)
+    async with use_factory() as session:
+        session.add(pick)
+        await session.commit()
+
+    assert await grade_prop_picks(use_factory) == {"graded": 1, "missed": 0}
 
 
 async def test_backfill_mlb_players_persists_what_the_client_returns(
@@ -755,6 +806,67 @@ async def test_watch_sleeps_between_cycles_when_not_running_once(
     assert cycles["n"] == 2
     # And with no webhook configured the event still prints to stdout.
     assert "KC -3.5 moved 1.0" in capsys.readouterr().out
+
+
+def _refused(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.the-odds-api.com/v4/sports/x/odds/")
+    return httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(_refused(429), id="rate-limited"),
+        pytest.param(_refused(503), id="server-error"),
+        pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
+        pytest.param(json.JSONDecodeError("Expecting value", "<html>", 0), id="error-page-with-a-200"),
+    ],
+)
+async def test_watch_waits_out_a_failure_that_can_pass(monkeypatch, use_factory, caplog, failure):
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    answers = [failure, []]
+
+    async def odds(client, sport):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("fairline.clients.odds_api.fetch_odds", odds)
+
+    await cli._watch(45, 3.0, False, "americanfootball_nfl")
+
+    assert answers == [], "the loop never polled again"
+    assert slept == [45]
+    assert str(failure) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "status,once",
+    [
+        pytest.param(401, False, id="refused-key"),
+        pytest.param(403, False, id="forbidden"),
+        pytest.param(422, False, id="bad-request"),
+        # the next try belongs to cron, which only reports a run that fails
+        pytest.param(429, True, id="rate-limited-under-cron"),
+    ],
+)
+async def test_watch_stops_when_waiting_here_would_not_help(monkeypatch, use_factory, status, once):
+    answers = [_refused(status)]
+
+    async def odds(client, sport):
+        raise answers.pop()
+
+    monkeypatch.setattr("asyncio.sleep", _async_returning(None))
+    monkeypatch.setattr("fairline.clients.odds_api.fetch_odds", odds)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await cli._watch(45, 3.0, once, "americanfootball_nfl")
 
 
 async def test_settle_passes_the_fetched_snapshots_to_the_prop_settler(
