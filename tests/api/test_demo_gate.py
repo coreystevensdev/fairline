@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 
 import pytest
 from fastapi.testclient import TestClient
@@ -41,6 +42,15 @@ def test_the_page_renders(client):
     resp = client.get("/demo")
     assert resp.status_code == 200
     assert "The approval gate" in resp.text
+
+    assert '<meta property="og:url" content="https://fairline.coreystevens.dev/demo">' in resp.text
+    image = re.search(r'<meta property="og:image" content="https://fairline\.coreystevens\.dev(/[^"]+)">', resp.text)
+    assert image, "a shared link has no picture without an absolute og:image"
+    preview = client.get(image.group(1))
+    assert preview.status_code == 200
+    assert preview.headers["content-type"] == "image/png"
+    # Width and height sit at fixed offsets in a PNG's first chunk.
+    assert struct.unpack(">II", preview.content[16:24]) == (1200, 630)
 
 
 def test_the_fixture_states_no_figure_it_did_not_compute(client):
