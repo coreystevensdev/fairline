@@ -118,9 +118,9 @@ class TestOddsAgentErrorClassification:
     generic message."""
 
     @staticmethod
-    def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    def _http_status_error(status: int, body: dict | None = None) -> httpx.HTTPStatusError:
         request = httpx.Request("GET", "https://api.the-odds-api.com/v4/sports/x/odds/")
-        response = httpx.Response(status, request=request)
+        response = httpx.Response(status, request=request, json=body)
         return httpx.HTTPStatusError(f"{status}", request=request, response=response)
 
     @pytest.mark.asyncio
@@ -148,12 +148,24 @@ class TestOddsAgentErrorClassification:
 
     @pytest.mark.asyncio
     async def test_quota_error_is_named(self, monkeypatch):
+        """A month with no credits left is a 401 at The Odds API, like a bad key."""
+
         async def fake_fetch_odds(client, sport):
-            raise self._http_status_error(429)
+            raise self._http_status_error(401, {"error_code": "OUT_OF_USAGE_CREDITS"})
 
         monkeypatch.setattr("fairline.agents.odds.fetch_odds", fake_fetch_odds)
         result = await odds_agent({"sport": "americanfootball_nfl"}, client=None)
-        assert "quota" in result["error"].lower()
+        assert "quota exceeded" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_too_many_requests_is_not_called_a_spent_quota(self, monkeypatch):
+        async def fake_fetch_odds(client, sport):
+            raise self._http_status_error(429, {"error_code": "EXCEEDED_FREQ_LIMIT"})
+
+        monkeypatch.setattr("fairline.agents.odds.fetch_odds", fake_fetch_odds)
+        result = await odds_agent({"sport": "americanfootball_nfl"}, client=None)
+        assert "rate limited" in result["error"]
+        assert "quota" not in result["error"]
 
     @pytest.mark.asyncio
     async def test_network_error_is_named(self, monkeypatch):

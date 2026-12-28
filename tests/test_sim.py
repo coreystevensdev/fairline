@@ -135,6 +135,8 @@ def test_parse_nflverse_games_maps_codes_and_lines():
     assert len(results) == 1
     r = results[0]
     assert r.game_id == "2025_10_LV_KC"
+    # midnight Eastern, where the league keeps its calendar
+    assert r.commence_time == datetime(2025, 11, 9, 5, 0, tzinfo=timezone.utc)
     # spread_line 3.5 = home favored by 3.5 -> home handicap -3.5
     assert r.closing_spread_home == -3.5
     assert r.closing_total == 44.5

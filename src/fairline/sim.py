@@ -14,7 +14,8 @@ import csv
 import io
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -207,6 +208,19 @@ def build_ratings(games: list[dict], k: float = ELO_K, hfa: float = HFA_POINTS) 
     return ratings
 
 
+def parse_gameday(row: dict) -> datetime | None:
+    """Midnight Eastern on the day of the game, None if the date is missing.
+
+    The feed's dates and kickoff times are Eastern. Midnight UTC is over a day
+    before a night kickoff, too far for prop grading to match the two.
+    """
+    try:
+        day = datetime.fromisoformat(row["gameday"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return day.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+
+
 def parse_nflverse_games(csv_text: str) -> tuple[list[dict], list[GameResult]]:
     """Parse the nflverse games file into ratings input and trends rows.
 
@@ -243,11 +257,6 @@ def parse_nflverse_games(csv_text: str) -> tuple[list[dict], list[GameResult]]:
             except (KeyError, TypeError, ValueError):
                 return None
 
-        commence = None
-        try:
-            commence = datetime.fromisoformat(row["gameday"])
-        except (KeyError, TypeError, ValueError):
-            pass
         spread_line = _line("spread_line")
         results.append(
             GameResult(
@@ -255,7 +264,7 @@ def parse_nflverse_games(csv_text: str) -> tuple[list[dict], list[GameResult]]:
                 sport="americanfootball_nfl",
                 home_team=home,
                 away_team=away,
-                commence_time=commence,
+                commence_time=parse_gameday(row),
                 home_score=home_score,
                 away_score=away_score,
                 closing_spread_home=-spread_line if spread_line is not None else None,

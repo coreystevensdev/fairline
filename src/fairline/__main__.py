@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 SPORT_CHOICES = [
     "americanfootball_nfl",
@@ -83,6 +86,13 @@ async def _settle(window_minutes: int, sport: str) -> None:
     )
 
 
+def _is_temporary(exc: Exception) -> bool:
+    """Rate limits, outages, dropped connections and error pages can clear by the next poll."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return True
+    return exc.response.status_code == 429 or exc.response.is_server_error
+
+
 async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: str) -> None:
     import os
     from datetime import datetime, timezone
@@ -101,7 +111,15 @@ async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: 
     async with httpx.AsyncClient() as client:
         while True:
             now = datetime.now(timezone.utc)
-            games = await _fetch_odds_for(client, sport)
+            try:
+                games = await _fetch_odds_for(client, sport)
+            except (httpx.HTTPError, json.JSONDecodeError) as exc:
+                # under --once the next try is cron's, which has to see this one fail
+                if once or not _is_temporary(exc):
+                    raise
+                logger.warning("odds poll failed, trying again in %ds: %s", interval_seconds, exc)
+                await asyncio.sleep(interval_seconds)
+                continue
             upcoming = games_in_window(games, now=now, window_hours=window_hours)
             if not upcoming:
                 print(f"no games within {window_hours}h; exiting")
@@ -118,9 +136,12 @@ async def _watch(interval_seconds: int, window_hours: float, once: bool, sport: 
                 print(line)
                 if webhook_url:
                     try:
-                        await client.post(webhook_url, json={"text": line}, timeout=10.0)
+                        resp = await client.post(webhook_url, json={"text": line}, timeout=10.0)
+                        if not resp.is_success:
+                            # not raise_for_status: its message repeats the address, token and all
+                            logger.warning("webhook refused the alert: %d", resp.status_code)
                     except httpx.HTTPError as exc:
-                        logging.getLogger(__name__).warning("webhook post failed: %s", exc)
+                        logger.warning("webhook post failed: %s", exc)
             if once:
                 return
             await asyncio.sleep(interval_seconds)
@@ -177,22 +198,21 @@ async def _backfill_players(seasons: list[int]) -> None:
     from fairline.db.models import PlayerGame
     from fairline.db.session import get_session_factory
     from fairline.matchup import PLAYER_STATS_URL, parse_player_stats
-    from fairline.sim import NFLVERSE_GAMES_URL
+    from fairline.sim import NFLVERSE_GAMES_URL, parse_gameday
 
     async with httpx.AsyncClient(follow_redirects=True) as client:
         games_resp = await client.get(NFLVERSE_GAMES_URL, timeout=60.0)
         games_resp.raise_for_status()
         import csv as _csv
         import io as _io
-        from datetime import datetime as _dt
 
         date_lookup = {}
         for row in _csv.DictReader(_io.StringIO(games_resp.text)):
             try:
                 season, week = int(row["season"]), int(row["week"])
-                gameday = _dt.fromisoformat(row["gameday"])
             except (KeyError, TypeError, ValueError):
                 continue
+            gameday = parse_gameday(row)
             date_lookup[(row.get("home_team"), season, week)] = gameday
             date_lookup[(row.get("away_team"), season, week)] = gameday
 
@@ -453,12 +473,12 @@ async def _create_user(email: str) -> None:
     print("Store the key now; only its hash is kept. Re-running rotates it.")
 
 
-def _add_sport_arg(parser: argparse.ArgumentParser) -> None:
+def _add_sport_arg(parser: argparse.ArgumentParser, takes_all: bool = True) -> None:
     parser.add_argument(
         "--sport",
-        choices=SPORT_CHOICES + ["all"],
+        choices=SPORT_CHOICES + ["all"] if takes_all else SPORT_CHOICES,
         default="americanfootball_nfl",
-        help="league to operate on; 'all' costs four times as much as one",
+        help="league to operate on" + ("; 'all' costs four times as much as one" if takes_all else ""),
     )
 
 
@@ -527,7 +547,8 @@ def main() -> None:
     props = sub.add_parser(
         "props", help="scan player props for retail prices lagging the sharp fair number"
     )
-    _add_sport_arg(props)
+    # one league at a time: each has its own prop markets, and --markets is one list
+    _add_sport_arg(props, takes_all=False)
     props.add_argument(
         "--markets",
         default="player_pass_yds,player_rush_yds,player_reception_yds,player_receptions",
@@ -577,7 +598,7 @@ def main() -> None:
     matchup = sub.add_parser(
         "matchup", help="queue prop candidates where history-adjusted numbers beat retail"
     )
-    _add_sport_arg(matchup)
+    _add_sport_arg(matchup, takes_all=False)
     matchup.add_argument(
         "--markets",
         default="player_pass_yds,player_rush_yds,player_reception_yds,player_receptions",

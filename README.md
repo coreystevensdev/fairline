@@ -1,7 +1,7 @@
 # Fairline
 
 [![CI](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml/badge.svg)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
-[![837 tests](https://img.shields.io/badge/tests-837-brightgreen)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
+[![864 tests](https://img.shields.io/badge/tests-864-brightgreen)](https://github.com/coreystevensdev/fairline/actions/workflows/ci.yml)
 
 Fairline is a research tool for sports betting prices. An AI agent looks for odds that seem mispriced, code checks the agent's work, and a person approves every pick.
 
@@ -35,7 +35,7 @@ A person then approves or declines them. Approved picks are saved last, by the s
 | Check | Result | What it tells you |
 | --- | --- | --- |
 | Math cases | 18 of 18 pass | The math for the fee and the closing price matches worked examples. The other ten test a copied formula or sample picks, so they prove less |
-| Automated tests | 837 pass | The code, including the rules that send picks back, does what it should |
+| Automated tests | 864 pass | The code, including the rules that send picks back, does what it should |
 | Quality of the picks | Not measured | There is no evidence yet that the agent's picks win |
 
 ## Architecture

@@ -632,6 +632,19 @@ async def test_rejecting_a_candidate_that_is_gone_returns_false(session_factory)
     assert await reject_steam_candidate(session_factory, "no-such-id") is False
 
 
+def _candidate(cand_id, status="pending"):
+    from fairline.db.models import SteamCandidate
+
+    return SteamCandidate(
+        id=cand_id, sport="americanfootball_nfl", game_id="game-1",
+        home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
+        commence_time=NOW + timedelta(hours=2), market="spreads",
+        selection="Kansas City Chiefs -3.5", book="draftkings", price=-110,
+        sharp_probability=0.58, implied_probability=0.52, edge_pct=0.06,
+        ev_pct=0.07, rationale="sharp moved", status=status,
+    )
+
+
 async def test_rejecting_an_already_handled_candidate_returns_false(session_factory):
     """Status is the guard, not existence. A candidate already approved must not
     be flipped to rejected by a stale tab."""
@@ -639,14 +652,7 @@ async def test_rejecting_an_already_handled_candidate_returns_false(session_fact
     from fairline.steam import reject_steam_candidate
 
     async with session_factory() as session:
-        session.add(SteamCandidate(
-            id="cand-1", sport="americanfootball_nfl", game_id="game-1",
-            home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
-            commence_time=NOW + timedelta(hours=2), market="spreads",
-            selection="Kansas City Chiefs -3.5", book="draftkings", price=-110,
-            sharp_probability=0.58, implied_probability=0.52, edge_pct=0.06,
-            ev_pct=0.07, rationale="sharp moved", status="approved",
-        ))
+        session.add(_candidate("cand-1", status="approved"))
         await session.commit()
 
     assert await reject_steam_candidate(session_factory, "cand-1") is False
@@ -662,20 +668,36 @@ async def test_rejecting_a_pending_candidate_marks_it_rejected(session_factory):
     from fairline.steam import reject_steam_candidate
 
     async with session_factory() as session:
-        session.add(SteamCandidate(
-            id="cand-2", sport="americanfootball_nfl", game_id="game-1",
-            home_team="Kansas City Chiefs", away_team="Las Vegas Raiders",
-            commence_time=NOW + timedelta(hours=2), market="spreads",
-            selection="Kansas City Chiefs -3.5", book="draftkings", price=-110,
-            sharp_probability=0.58, implied_probability=0.52, edge_pct=0.06,
-            ev_pct=0.07, rationale="sharp moved", status="pending",
-        ))
+        session.add(_candidate("cand-2"))
         await session.commit()
 
     assert await reject_steam_candidate(session_factory, "cand-2") is True
     async with session_factory() as session:
         cand = (await session.execute(select(SteamCandidate))).scalars().one()
     assert cand.status == "rejected"
+
+
+async def test_an_approve_and_a_reject_at_once_have_one_winner(session_factory):
+    """The queue is shared, so two people can answer the same candidate. Reject
+    starts first here: when it read the status and wrote it later, the approval
+    landed in between and its Pick stayed on a candidate marked rejected."""
+    import asyncio
+
+    from fairline.db.models import Pick
+    from fairline.steam import approve_steam_candidate, reject_steam_candidate
+
+    async with session_factory() as session:
+        session.add(_candidate("cand-3"))
+        await session.commit()
+
+    rejected, pick_id = await asyncio.gather(
+        reject_steam_candidate(session_factory, "cand-3"),
+        approve_steam_candidate(session_factory, "cand-3", "alice"),
+    )
+
+    assert (rejected, pick_id) == (True, None)
+    async with session_factory() as session:
+        assert (await session.execute(select(Pick))).scalars().all() == []
 
 
 KC, LV = "Kansas City Chiefs", "Las Vegas Raiders"
